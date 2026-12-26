@@ -180,13 +180,14 @@ def _load_cart_file(path):
     if not path or not os.path.exists(path):
         raise FileNotFoundError(f"Cart not found: {path}")
     from .cart import load_cart
+    from . import code_editor
+    # The editor buffer must exist before loading: execute_code() runs it.
+    code_editor._ensure_state()
     ok = load_cart(path)
     if not ok:
         raise RuntimeError(f"Cart load failed: {path}")
 
     # Compile code and call init()
-    from . import code_editor
-    code_editor._ensure_state()
     code_editor.state.cart_code_file = path
     ok2, msg = code_editor.execute_code()
     if not ok2:

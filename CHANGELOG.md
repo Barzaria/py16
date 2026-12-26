@@ -46,6 +46,10 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `py16 cart.pdf` and `py16 cart.p16` start again from the command line. The cart
+  was loaded before the engine was initialized, which crashed for every cart.
+- A cart started with `run_cart()` before the code editor was ever opened no longer
+  fails with "CART NEEDS update() AND draw() FUNCTIONS".
 - Cover style "screenshot" showed the PDF editor itself instead of the
   game when saving with Ctrl+S inside the PDF editor
 - Manual text that did not fit on one page was cut off silently

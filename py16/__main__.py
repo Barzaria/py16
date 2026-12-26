@@ -108,7 +108,7 @@ def main():
         print(f"Cart not found: {cart_path}")
         sys.exit(1)
 
-    py16.load_cart(cart_path)
+    # The cart is loaded by the main loop, once the engine is initialized.
     py16.run_cart(cart_path)
     py16.run()
 
