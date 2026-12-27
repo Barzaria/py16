@@ -2,9 +2,9 @@
 
 A 16-bit-era fantasy console written in Python with Pygame.
 
-![Gameplay Screenshot](docs/bf4.gif)
+![Gameplay Screenshot](https://raw.githubusercontent.com/ProfPlanloz/py16/main/docs/bf4.gif)
 
-![Gameplay Screenshot](docs/bf5.gif)
+![Gameplay Screenshot](https://raw.githubusercontent.com/ProfPlanloz/py16/main/docs/bf5.gif)
 
 ## Specs
 
@@ -22,13 +22,14 @@ A 16-bit-era fantasy console written in Python with Pygame.
 ## Installation
 
 ```bash
-pip install pygame                                 # required
-pip install numpy pillow reportlab pypdf pymupdf   # optional, for all features
+pip install pygame pypdf                     # required
+pip install numpy pillow reportlab pymupdf   # optional, for all features
 ```
 
-Or in one step using the optional groups:
+Or in one step from PyPI, optionally with extra groups:
 
 ```bash
+pip install py-16           # plays .p16 and .pdf carts
 pip install py-16[all]      # everything
 pip install py-16[fast]     # numpy only
 pip install py-16[pdf]      # PDF export
@@ -392,7 +393,7 @@ people can play on the same TV with their own gamepads.
 
 ### Scanlines (HDMA-style distortion)
 
-![Gameplay Screenshot](docs/bf1.png)
+![Gameplay Screenshot](https://raw.githubusercontent.com/ProfPlanloz/py16/main/docs/bf1.png)
 
 Post-process the finished frame by shifting each row horizontally, just
 like SNES HDMA used to. Classic use cases: water waves, heat shimmer,
@@ -443,7 +444,7 @@ A live demo is in `examples/scanlines_demo.py`.
 
 ### Particles (fire, smoke, sparks, explosions, confetti)
 
-![Gameplay Screenshot](docs/bf2.gif)
+![Gameplay Screenshot](https://raw.githubusercontent.com/ProfPlanloz/py16/main/docs/bf2.gif)
 
 Built-in particle system with physics (velocity, acceleration, drag),
 lifetime, color, size, and blending. 2000 simultaneous particles fit
@@ -659,7 +660,7 @@ whether the keyboard arrow is pressed or the gamepad D-Pad is held.
 
 #### Multi-player (couch co-op)
 
-![Gameplay Screenshot](docs/bf3.png)
+![Gameplay Screenshot](https://raw.githubusercontent.com/ProfPlanloz/py16/main/docs/bf3.png)
 
 py-16 supports up to 4 players, each with their own gamepad. The first
 connected controller becomes Player 1, the second becomes Player 2, etc.
