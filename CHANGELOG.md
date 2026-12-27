@@ -7,6 +7,13 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-27
+
+Includes everything from 1.2, which was only available on GitHub.
+
+**Installation:** `pypdf` is now a required dependency, so a plain
+`pip install py-16` can play PDF carts.
+
 ### Added
 
 - PDF manual spans as many pages as it needs: long lines are word-wrapped,
@@ -50,6 +57,7 @@ and this project follows [Semantic Versioning](https://semver.org/).
   was loaded before the engine was initialized, which crashed for every cart.
 - A cart started with `run_cart()` before the code editor was ever opened no longer
   fails with "CART NEEDS update() AND draw() FUNCTIONS".
+- README pictures and project links work on PyPI
 - Cover style "screenshot" showed the PDF editor itself instead of the
   game when saving with Ctrl+S inside the PDF editor
 - Manual text that did not fit on one page was cut off silently

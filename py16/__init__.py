@@ -200,7 +200,7 @@ def set_cart_code(code_text):
     state.ce_cur_col = 0
     state.ce_dirty = False
 
-__version__ = "1.2"
+__version__ = "1.2.1"
 __all__ = [
     # Core
     "WIDTH", "HEIGHT", "SCALE", "FPS",
