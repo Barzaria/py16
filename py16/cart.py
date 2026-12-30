@@ -59,7 +59,14 @@ def _save_cart_p16(filename):
         for y in range(SHEET_SIZE):
             for x in range(SHEET_SIZE):
                 rgb = tuple(state.sprite_sheet.get_at((x, y))[:3])
-                sheet_bytes[y * SHEET_SIZE + x] = color_to_idx.get(rgb, 0)
+                # exact hit or nearest palette entry (an off-table RGB
+                # can exist after pal_rgb changed an entry post-write)
+                ci = color_to_idx.get(rgb)
+                if ci is None:
+                    ci = min(range(256),
+                             key=lambda i: sum((a - b) ** 2
+                                               for a, b in zip(PALETTE[i], rgb)))
+                sheet_bytes[y * SHEET_SIZE + x] = ci
         sheet_bytes = bytes(sheet_bytes)
 
     cart = {
@@ -78,10 +85,49 @@ def _save_cart_p16(filename):
         "code":       getattr(state, "cart_code", ""),
         "code_file":  getattr(state, "cart_code_file", None),
         "meta":       getattr(state, "cart_meta", {}) or {},
+        # M6 A3+: pal_rgb() deltas against the factory table, so a
+        # reload renders the sheet with the same custom colors.
+        "pal_rgb":    _serialize_pal_custom(),
     }
     with open(filename, "w") as f:
         json.dump(cart, f)
+    # M6 D1: diffable sprite-sheet sidecar next to the .p16 blob.
+    _write_sheet_sidecar(filename)
     print(f"Cart saved: {filename}")
+
+
+def sheet_sidecar_path(filename):
+    """M6 D1: the diffable sheet artifact next to a .p16 cart
+    (``game.p16`` -> ``game.sheet.png``)."""
+    base, _ = os.path.splitext(filename)
+    return base + ".sheet.png"
+
+
+def _write_sheet_sidecar(filename):
+    path = sheet_sidecar_path(filename)
+    pygame.image.save(state.sprite_sheet, path)
+
+
+def _serialize_pal_custom():
+    """pal_rgb() entries that differ from the factory palette table."""
+    from .core import DEFAULT_PALETTE
+    out = []
+    for i in range(256):
+        c = tuple(PALETTE[i])
+        if c != tuple(DEFAULT_PALETTE[i]):
+            out.append([i, int(c[0]), int(c[1]), int(c[2])])
+    return out
+
+
+def _apply_pal_custom(entries):
+    """Apply [[i, r, g, b], ...] pal_rgb() entries from cart data."""
+    from .graphics import pal_rgb
+    for entry in entries or []:
+        try:
+            i, r, g, b = entry
+        except (TypeError, ValueError):
+            continue
+        pal_rgb(i, r, g, b)
 
 def _serialize_map_layers():
     """Returns the extra layers (1..3) for cart JSON. Empty layers
@@ -152,14 +198,8 @@ def load_cart(filename="cart.p16"):
         return cart_pdf.load_pdf(filename)
     return _load_cart_p16(filename)
 
-def _load_cart_p16(filename):
-    if not os.path.exists(filename):
-        print(f"Cart '{filename}' not found")
-        return False
-    with open(filename, "r") as f:
-        cart = json.load(f)
-
-    sheet_bytes = base64.b64decode(cart["sheet"])
+def _load_sheet_b64(sheet_bytes):
+    """Decode the embedded base64 sheet indices into the sprite sheet."""
     if _HAS_NUMPY:
         arr_idx = np.frombuffer(sheet_bytes, dtype=np.uint8)
         arr_idx = arr_idx.reshape(SHEET_SIZE, SHEET_SIZE)
@@ -173,6 +213,50 @@ def _load_cart_p16(filename):
             for x in range(SHEET_SIZE):
                 idx = sheet_bytes[y * SHEET_SIZE + x]
                 state.sprite_sheet.set_at((x, y), PALETTE[idx])
+
+
+def _load_sheet_png(path):
+    """Load the diffable sheet sidecar verbatim as RGB (M6 D1)."""
+    img = pygame.image.load(path)
+    w = min(SHEET_SIZE, img.get_width())
+    h = min(SHEET_SIZE, img.get_height())
+    if _HAS_NUMPY:
+        full = pygame.surfarray.array3d(state.sprite_sheet)
+        full[:] = tuple(PALETTE[0])
+        full[:w, :h] = pygame.surfarray.array3d(img)[:w, :h]
+        pygame.surfarray.blit_array(state.sprite_sheet, full)
+    else:
+        for y in range(h):
+            for x in range(w):
+                state.sprite_sheet.set_at((x, y), img.get_at((x, y))[:3])
+
+
+def _load_cart_p16(filename):
+    if not os.path.exists(filename):
+        print(f"Cart '{filename}' not found")
+        return False
+    with open(filename, "r") as f:
+        cart = json.load(f)
+
+    # M6 A3+: custom palette entries first - the sheet decode below
+    # maps through the live palette.
+    _apply_pal_custom(cart.get("pal_rgb"))
+
+    # M6 D1: the diffable sheet sidecar (game.sheet.png) is the
+    # human-editable source of truth for the SHEET and is preferred when
+    # present (loaded verbatim as RGB); the base64 blob is the fallback
+    # (cartridges without a sidecar, .pdf embeds). See docs/cart_api.md.
+    side = sheet_sidecar_path(filename)
+    sheet_loaded = False
+    if os.path.exists(side):
+        try:
+            _load_sheet_png(side)
+            sheet_loaded = True
+        except Exception as e:
+            print(f"WARNUNG: sheet sidecar '{side}' failed ({e});"
+                  f" using embedded sheet")
+    if not sheet_loaded:
+        _load_sheet_b64(base64.b64decode(cart["sheet"]))
 
     state.map_data[:]     = cart["map"]
     state.sprite_flags[:] = cart["flags"]

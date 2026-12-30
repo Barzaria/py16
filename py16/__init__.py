@@ -77,7 +77,7 @@ from .graphics import (
     cls, pset, pget,
     rect, rectfill, line, circ, circfill,
     text,
-    pal, palt,
+    pal, palt, pal_rgb,
     blend_mode,
 )
 
@@ -239,7 +239,7 @@ __all__ = [
     "camera", "clip",
     "cls", "pset", "pget",
     "rect", "rectfill", "line", "circ", "circfill",
-    "text", "pal", "palt", "blend_mode",
+    "text", "pal", "palt", "pal_rgb", "blend_mode",
     # sprites
     "sset", "sget", "spr", "load_spritesheet",
     # Particles

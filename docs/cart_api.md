@@ -145,9 +145,24 @@ execution zone. Full `py16.__all__` minus the engine-internal `run`/
 | `text(string, x, y, c=7, upper=True)` | 5px bitmap font |
 | `camera(x=0, y=0)` | scroll offset for all drawing |
 | `clip(x=None, y=None, w=None, h=None)` | clip rectangle (None = full screen) |
-| `pal(c0=None, c1=None)` | palette entry remap (`pal()` resets). Note: single-argument `pal(c0)` is invalid |
+| `pal(c0=None, c1=None)` | palette entry remap (`pal()` resets; `pal(c0)` resets one entry to identity) |
 | `palt(color_index=None, transparent=True)` | per-color transparency for sprites |
+| `pal_rgb(index, r, g, b)` | **A3+ (M6):** set palette entry `index` to render as exactly `(r, g, b)` (clamped 0..255) |
 | `blend_mode(mode="normal", alpha=128)` | `"normal"` / additive-style blend control |
+
+**`pal_rgb` semantics.** The 256-color palette is the engine's color
+model: every draw call resolves its color index through it. `pal_rgb`
+changes one entry of that table additively — `pal()`/`palt()` keep their
+exact meaning (remap / transparency). The new color applies to every
+subsequent draw that uses the index (primitives, `sset` writes, sheet
+quantization on load/save); pixels already painted into the sprite
+sheet keep their stored RGB (the sheet stores colors, not indices — set
+your palette before painting sprites). `pal_rgb` entries survive
+`snapshot()`/`restore()` (captured as `palette.base`) and are persisted
+in saved carts (see "Cart save / load" below). Duplicates are legal:
+if two entries share one RGB, `sget`/`pget` resolve to the **lowest
+index** (ties), so `sget` of a duplicated color returns the earlier
+entry.
 
 ### sprites (`py16.sprites`)
 
@@ -156,6 +171,57 @@ execution zone. Full `py16.__all__` minus the engine-internal `run`/
 | `sset(x, y, color_index)` / `sget(x, y)` | sprite-sheet pixel write / read |
 | `spr(sprite_id, x, y, w=1, h=1, flip_x=False, flip_y=False)` | draw sprite cel(s) |
 | `load_spritesheet(filename)` | load a PNG sheet (standalone programs; needs real files) |
+
+`sget` resolves a sheet pixel's color against the **live palette**
+(fixed table + `pal_rgb` entries) by nearest RGB; exact matches always
+win and **duplicate RGBs resolve to the lowest index**. `sset` stores
+the palette RGB at write time.
+
+### Sprite priority (M6 A2) — flag bit 7
+
+`fset(sprite_id, 7, True)` puts a sprite into the **priority band**:
+it draws **OVER map layers 0–1** and **UNDER map layers 2–3**,
+regardless of the order of the draw calls. The frame composites in
+three bands:
+
+| Band | Contents |
+|---|---|
+| back | map layers 0 and 1 (`draw_map(..., layer=0/1)`) |
+| middle | priority sprites (flag bit 7) |
+| front | map layers 2 and 3 (`draw_map(..., layer=2/3)`) |
+
+Precise rules:
+
+- **Call order independence:** a priority sprite drawn *after*
+  `draw_map(layer=2/3)` still lands under it (pixels covered by the
+  foreground are excluded from the sprite's blit), and one drawn
+  *before* `draw_map(layer=0/1)` still lands over it (background tiles
+  skip pixels the priority sprite painted). Same final pixels in every
+  call order.
+- **Layers 1 and 3:** layer 1 behaves exactly like layer 0 (priority
+  sprites over it); layer 3 behaves exactly like layer 2 (priority
+  sprites under it).
+- **Multiple priority sprites:** they share the middle band; among
+  themselves, later `spr()` calls paint over earlier ones (call order
+  is the z-order inside the band). They never erase each other's
+  pixels.
+- **Map tiles ignore the priority bit:** tiles drawn by `draw_map`
+  always render at their layer's band, even if the tile's sprite has
+  bit 7 set. The bit only affects direct `spr()` calls.
+- **Immediate-mode draws stay immediate:** `spr()` *without* bit 7 and
+  all primitives (`pset`, `rectfill`, `text`, ...) paint over whatever
+  is on screen at call time — unchanged from pre-M6 behavior. They do
+  not participate in the bands.
+- **Frame scope:** the band claims are per-frame render state. They
+  reset on `cls()`, at the start of every engine frame (`py16.step()`/
+  `run()`), and on engine reset/`restore()`. A background tile never
+  overpaints a pixel a priority sprite painted *this frame*, even if a
+  later immediate-mode draw overpainted it (the claim persists for the
+  frame).
+- Sprites without bit 7 are completely unaffected — old carts render
+  byte-identically.
+- Blend modes apply to priority sprites per pixel with the same
+  formulas (`add`/`sub`/`alpha`).
 
 ### maps and flags (`py16.maps`)
 
@@ -232,6 +298,23 @@ execution zone. Full `py16.__all__` minus the engine-internal `run`/
 | `cart_stack_depth()` / `current_cart_file()` | cart stack info |
 | `save_cart(filename="cart.p16")` / `load_cart(filename="cart.p16")` | cart save / load (writes/reads a file — by design) |
 | `snapshot()` / `restore(snap)` | machine-state save/restore as a JSON-safe dict (M4 save states; see below) |
+
+**Cart save / load (M6 D1).** `save_cart("game.p16")` writes the JSON
+cart **and** a diffable sprite-sheet artifact next to it:
+`game.sheet.png` — the 256×256 sheet as plain RGB PNG (humans and
+git-diffs can read it; edit it and it takes effect on load).
+
+- **Loader precedence:** if `game.sheet.png` exists next to the
+  `.p16`, the loader takes the sheet from the **PNG (preferred)** —
+  loaded verbatim as RGB — and ignores the embedded base64 sheet. If
+  the sidecar is missing (or fails to load), the base64 blob is used,
+  exactly as before M6. Carts without a sidecar (old carts, `.pdf`
+  embeds) load unchanged.
+- The JSON blob keeps its embedded base64 `sheet` field either way
+  (self-contained carts; `.pdf` export).
+- `pal_rgb` deltas are persisted in the JSON (`"pal_rgb": [[i, r, g, b],
+  ...]`, entries differing from the factory table) and applied on load
+  before the sheet is decoded.
 | `set_code_file(path)` | point the F6 editor at an external `.py` (often `__file__`) |
 | `set_cart_code(code_text)` | set the cart code/editor buffer programmatically |
 | `go_to_bios()` | return to the BIOS screen |

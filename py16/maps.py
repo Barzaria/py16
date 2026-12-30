@@ -98,7 +98,9 @@ def draw_map(cel_x, cel_y, sx, sy, cel_w, cel_h, layer_flag=-1, layer=0):
                 continue
             if layer_flag >= 0 and not (state.sprite_flags[sid] & (1 << layer_flag)):
                 continue
-            spr(sid, sx + cx * 8, sy + cy * 8)
+            # _map_layer: tiles draw at their map layer's z-band and
+            # ignore the sprite priority bit (M6 A2, docs/cart_api.md).
+            spr(sid, sx + cx * 8, sy + cy * 8, _map_layer=layer)
 
 # ======================================================================
 # SPRITE FLAGS (8 bits per sprite)

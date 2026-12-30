@@ -35,7 +35,8 @@ frame_count       int - cumulative frame counter (t()); preserved exactly
 rng               {"version": int, "state": [625 ints], "gauss_next":
                   float|null} - the shared stdlib random stream
                   (mathx.rnd / particles / scanline jitter)
-palette           {"base": [[r,g,b] x 256] (core.PALETTE),
+palette           {"base": [[r,g,b] x 256] (core.PALETTE - includes any
+                  pal_rgb() custom entries, M6 A3+),
                   "remap": [int x 256] (pal() remap),
                   "transparent": [int...] sorted (palt() set),
                   "sheet_colorkey": [r,g,b]|null (effective sprite-sheet
@@ -86,6 +87,15 @@ EXCLUDED STATE (deterministic reset or documented host-side pass-through)
   rebuilt lazily from the restored parameters (the generators are pure
   functions of their cache keys, so the rebuilt sounds/glyphs are
   identical).
+* M6 A2 z-band priority claim masks (``state.fg_claim``,
+  ``state.pri_claim``): per-frame RENDER SCRATCH derived from the
+  frame's draw calls, keyed to the screen surface - a restore rebuilds
+  the screen, which drops them; the restored run re-derives them from
+  its own draw calls (like font_cache). Sprite priority FLAGS are plain
+  sprite flags and ARE captured (``sprites.flags``).
+* ``state.pal_custom``: a read-only mirror of the pal_rgb() deltas for
+  agents (state_get); the rendered colors live in ``palette.base``.
+  apply() rebuilds the mirror from the restored base.
 * Cart-local Python globals (variables carts define at top level): NOT
   machine state and not JSON-serializable in general. Restore re-executes
   sandbox-zone code strings (see cart.sandboxed), which restarts them at
@@ -434,6 +444,13 @@ def apply(snap):
         PALETTE[i] = (int(c[0]), int(c[1]), int(c[2]))
     state.pal_remap = [int(v) for v in snap["palette"]["remap"]]
     state.transparent = set(int(v) for v in snap["palette"]["transparent"])
+    # M6 A3+: rebuild the pal_custom read mirror from the restored base.
+    from .core import DEFAULT_PALETTE
+    state.pal_custom = {
+        i: [int(v) for v in PALETTE[i]]
+        for i in range(len(PALETTE))
+        if tuple(PALETTE[i]) != tuple(DEFAULT_PALETTE[i])
+    }
 
     # 4) sprite sheet (rebuilt from bytes) + flags
     sheet = _surface_from_b64(snap["sprites"]["sheet_b64"],

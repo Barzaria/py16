@@ -151,6 +151,8 @@ def _blend_fill_rect(x, y, w, h, color_index):
 
 def cls(color_index=0):
     """Clear the screen (or active viewport) to the given color."""
+    from .sprites import z_claims_reset
+    z_claims_reset()
     viewport_clip = getattr(state, "viewport_clip", None)
     if viewport_clip is None:
         # Full-screen clear, fastest path
@@ -283,12 +285,37 @@ def text(string, x, y, color_index=7, upper=True):
 
 def pal(c0=None, c1=None):
     """pal()         -> reset
+       pal(c0)       -> reset the single remap entry c0 to identity
        pal(c0, c1)   -> Index c0 wird als c1 dargestellt."""
     if c0 is None:
         state.pal_remap = list(range(256))
+    elif c1 is None:
+        state.pal_remap[c0 & 0xFF] = c0 & 0xFF
     else:
         state.pal_remap[c0 & 0xFF] = c1 & 0xFF
     state.font_cache.clear()
+
+
+def pal_rgb(index, r, g, b):
+    """A3+ (M6): set palette entry `index` to render as EXACTLY
+    (r, g, b). Values clamp to 0..255.
+
+    Additive extension of the palette model: the change applies to
+    every subsequent draw that uses the index (primitives, sset writes,
+    sheet quantization); pixels already painted keep their stored RGB.
+    ``sget``/``pget`` resolve against the live palette (base table +
+    pal_rgb entries), lowest index wins on duplicate RGBs."""
+    i = int(index) & 0xFF
+    c = (max(0, min(255, int(r))),
+         max(0, min(255, int(g))),
+         max(0, min(255, int(b))))
+    PALETTE[i] = c
+    state.font_cache.clear()
+    custom = getattr(state, "pal_custom", None)
+    if custom is None:
+        custom = {}
+        state.pal_custom = custom
+    custom[i] = list(c)
 
 def palt(color_index=None, transparent=True):
     """palt()              -> reset (nur 0 transparent)

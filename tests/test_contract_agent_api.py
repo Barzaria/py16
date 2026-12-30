@@ -217,13 +217,11 @@ def test_m5_mcp(tmp_path):
 
 
 # ----------------------------------------------------------------------
-# M6 - sprite priority
+# M6 - sprite priority (landed: was xfail[M6-priority])
 # ----------------------------------------------------------------------
-@pytest.mark.xfail(
-    strict=True,
-    reason="xfail[M6-priority]: fset(sprite, 7, True) draws that sprite"
-           " UNDER layer 2 but OVER layer 0 regardless of call order")
 def test_m6_priority(engine):
+    """xfail[M6-priority]: fset(sprite, 7, True) draws that sprite
+    UNDER layer 2 but OVER layer 0 regardless of call order."""
     from py16.maps import mset, draw_map
     from py16.sprites import spr
     from py16.graphics import cls
@@ -254,13 +252,11 @@ def test_m6_priority(engine):
 
 
 # ----------------------------------------------------------------------
-# M6 - custom RGB palette entry
+# M6 - custom RGB palette entry (landed: was xfail[M6-pal-rgb])
 # ----------------------------------------------------------------------
-@pytest.mark.xfail(
-    strict=True,
-    reason="xfail[M6-pal-rgb]: pal_rgb(i, r, g, b) makes palette entry i"
-           " render as exactly (r, g, b)")
 def test_m6_pal_rgb(engine):
+    """xfail[M6-pal-rgb]: pal_rgb(i, r, g, b) makes palette entry i
+    render as exactly (r, g, b)."""
     from py16.graphics import cls, rectfill
 
     pal_rgb = getattr(py16, "pal_rgb", None)
@@ -274,13 +270,11 @@ def test_m6_pal_rgb(engine):
 
 
 # ----------------------------------------------------------------------
-# M6 - diffable sprite sheet
+# M6 - diffable sprite sheet (landed: was xfail[M6-diffable-sheet])
 # ----------------------------------------------------------------------
-@pytest.mark.xfail(
-    strict=True,
-    reason="xfail[M6-diffable-sheet]: save_cart emits a diffable sheet.png"
-           " (or RLE file) next to the .p16 base64 blob")
 def test_m6_diffable_sheet(tmp_path, engine):
+    """xfail[M6-diffable-sheet]: save_cart emits a diffable sheet.png
+    (or RLE file) next to the .p16 base64 blob."""
     from py16 import cart as cart_mod
 
     engine.reset()

@@ -64,6 +64,9 @@ def _make_default_palette():
     return p[:256]
 
 PALETTE = _make_default_palette()
+# Pristine copy of the factory table (M6): save_cart persists the
+# pal_rgb() deltas by diffing the live PALETTE against this one.
+DEFAULT_PALETTE = tuple(_make_default_palette())
 
 def color_rgb(idx):
     """Returns RGB ueber den current Remap."""
@@ -371,6 +374,11 @@ def step(update_func=None, draw_func=None):
     takes its frame hashes at)."""
     # Lazy imports to avoid circular dependencies
     from . import editors, tracker, bios, cart_runtime
+
+    # M6 A2: the z-band priority claims are per-frame render scratch -
+    # every frame starts with a fresh composite (cls() also resets them).
+    from .sprites import z_claims_reset
+    z_claims_reset()
 
     running = True
     try:

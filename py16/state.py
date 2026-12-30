@@ -55,6 +55,22 @@ pal_remap     = list(range(256))
 transparent   = {0}
 
 # ----------------------------------------------------------------------
+# M6 A3+: custom palette entries set via pal_rgb(). The RENDERED colors
+# live in core.PALETTE (mutated in place - snapstate captures/restores
+# them as "palette.base"); this dict mirrors the custom entries as a
+# read view for agents (state_get("pal_custom")).
+# ----------------------------------------------------------------------
+pal_custom    = {}
+
+# ----------------------------------------------------------------------
+# M6 A2: z-band priority claim masks (per-frame render scratch, like
+# font_cache: not machine state). See sprites._z_claims().
+# ----------------------------------------------------------------------
+fg_claim      = None    # pixels painted by draw_map(layer>=2)
+pri_claim     = None    # pixels painted by priority sprites (flag bit 7)
+claims_screen = None    # screen surface the claims belong to
+
+# ----------------------------------------------------------------------
 # Editor-State
 # ----------------------------------------------------------------------
 editor_mode       = None    # None | "sprite" | "map"
