@@ -33,3 +33,6 @@ jobs:
 
       - name: Screenshot artifact check
         run: test -s out.png
+
+      - name: Agent contract
+        run: python tests/agent_contract.py

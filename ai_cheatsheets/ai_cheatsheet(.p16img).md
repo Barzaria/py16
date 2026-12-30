@@ -43,6 +43,11 @@ D: Indigo (Selected icons, dark areas)
 E: Pink (Special overlays)
 F: Peach (Skin tones, soft shadows)
 
+Note: indices are design-stable, but the RGB they render as is live engine
+data - a cart's `pal_rgb` entries (`"pal_rgb": [[i, r, g, b], ...]` in the
+.p16 JSON) can remap any index to custom RGB. Design by index semantics,
+not by exact rendered RGB.
+
 Universal Design Blueprints
 Use these blueprints as a mathematical guideline for the basic geometric shape of your icon (built from 2x2 blocks):
 
@@ -189,3 +194,14 @@ Example 3: App Store
 77777777777777777777777777777777
 77777777777777777777777777777777
 77777777777777777777777777777777
+
+Engine context (post-M6, one line each)
+- Icons decorate carts; a cart's sprite pixels live in the `sheet.png`
+  sidecar next to `game.p16` (256x256 RGB PNG, loaded verbatim - the
+  human-editable sheet; the base64 blob is the fallback). See docs/modding.md.
+- Sprite flags: bit 7 = priority band (direct `spr()` draws OVER map layers
+  0-1 / UNDER 2-3); map tiles ignore it. Icons are not sprites - context only.
+- Machine surface for tools/agents: `py16.seed(n)`, `py16.step()` (host-only),
+  `py16.snapshot()`/`py16.restore(snap)`, and `python -m py16 mcp` (JSON-RPC:
+  boot, step, screenshot, state_get, state_set, input_inject, reset,
+  snapshot, restore). Full contracts: docs/cart_api.md, docs/agent_api.md.

@@ -163,6 +163,10 @@ py16.tone(880, 10, py16.WAVE_SQUARE)
 
 The host palette uses indices **0–15**. Color 7 is the "window background"
 and is treated as transparent when used in icon images (`.p16img`).
+Palette entries are live engine data: `pal_rgb(i, r, g, b)` (or a cart's
+`"pal_rgb"` JSON field) remaps any index to custom RGB, engine-wide —
+don't fight it, design by index. If you blit sprites: sprite flag **bit 7
+= priority band** (direct `spr()` draws OVER map layers 0-1 / UNDER 2-3).
 
 ## Talking to the user: translations
 
@@ -273,6 +277,18 @@ def draw(win, wx, wy, ww, wh, active):
 
 Drop those two files into `apps/`, start the cart, and both appear on the
 desktop and in the start menu.
+
+## Engine context (post-M6, one line each)
+
+- Machine surface for hosts/agents: `py16.seed(n)`, `py16.step()` (host-only
+  frame primitive), `py16.snapshot()`/`py16.restore(snap)` (JSON-safe machine
+  save states), `python -m py16 mcp` (JSON-RPC: boot, step, screenshot,
+  state_get, state_set, input_inject, reset, snapshot, restore).
+- Cart artifacts: `save_cart` writes `game.sheet.png` beside `game.p16`
+  (the diffable, human-editable sprite sheet; loaded verbatim when present).
+  Mods edit that PNG + JSON data without touching code — see docs/modding.md.
+- Full contracts: `docs/cart_api.md` (cart language), `docs/agent_api.md`
+  (agent/MCP surface).
 
 ## Quick checklist before shipping
 

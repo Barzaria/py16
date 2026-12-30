@@ -59,6 +59,10 @@ hex row = "".join("%02X" % (c & 0xFF) for c in row_y)
   black" in the empty slot. Use a different dark index if you need guaranteed fill.
 - **Index 7 (white) is only special for `.p16img` files**, not for `.p16canvas`.
   In a canvas, `07` is just an ordinary white pixel.
+- **Rendered RGB is live engine data:** a cart's `pal_rgb` entries (`"pal_rgb":
+  [[i, r, g, b], ...]` in the .p16 JSON / `pal_rgb(i, r, g, b)` at runtime) can
+  remap any index to custom RGB. Index semantics are design-stable; exact RGB
+  is not.
 
 A fully empty/blank canvas is therefore 224 rows of `"00" * 256`.
 
@@ -190,3 +194,19 @@ All share the V2 idea (2 uppercase hex chars per pixel = full 256-color range) a
 the "lines starting with `#` are comments" convention, but **only `.p16canvas` is
 256×224 with 512-char rows.** Use the right header and dimensions for the format you
 actually intend to produce.
+
+One more artifact that is NOT a text format: a saved cart also emits
+**`game.sheet.png`** beside `game.p16` — the 256×256 sprite sheet as an RGB PNG,
+loaded verbatim when present (the human-editable sheet; the base64 blob in the
+cart JSON is the fallback). Modding = edit that PNG + JSON data, never code.
+See `docs/modding.md`.
+
+## 8. Engine context (post-M6, one line each)
+
+- Sprite flags: bit 7 = priority band (direct `spr()` draws OVER map layers 0-1 /
+  UNDER 2-3; map tiles ignore it).
+- Machine surface for hosts/agents: `py16.seed(n)`, `py16.step()` (host-only),
+  `py16.snapshot()`/`py16.restore(snap)` (JSON-safe save states),
+  `python -m py16 mcp` (JSON-RPC: boot, step, screenshot, state_get, state_set,
+  input_inject, reset, snapshot, restore).
+- Full contracts: `docs/cart_api.md`, `docs/agent_api.md`, `docs/modding.md`.

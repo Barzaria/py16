@@ -59,6 +59,9 @@ py16.camera(x, y)                          # camera offset for all draws
 py16.clip(x, y, w, h)                      # scissor rect, no args = reset
 py16.pal(c0, c1)                           # color remap (c0 -> c1 on draw)
 py16.palt(c, transparent=True)             # mark color as transparent
+py16.pal_rgb(i, r, g, b)                   # custom-RGB palette entry (M6 A3+)
+                                           # (r,g,b) 0..255; persists in the
+                                           # cart's "pal_rgb" JSON field
 ```
 
 ## Blending (color math / transparency)
@@ -211,6 +214,12 @@ py16.spr(id, x, y, w=1, h=1, flip_x=False, flip_y=False)
 py16.load_spritesheet("file.png")          # quantize image into sheet
 ```
 
+`sget` resolves against the live palette (incl. `pal_rgb`); **duplicate
+RGBs resolve to the lowest index**. `save_cart` also writes a diffable
+**`game.sheet.png`** sidecar next to `game.p16` (256x256 RGB, loaded
+verbatim on top of the base64 blob when present) - edit it in any pixel
+editor to retexture sprites; see `docs/modding.md`.
+
 ## Map (128x128 tiles, each tile is a sprite ID, up to 4 layers)
 
 ```python
@@ -257,6 +266,11 @@ py16.fget(sprite_id)                       # get all 8 flags as int
 ```
 
 Common pattern: flag 0 = solid (collide), flag 1 = enemy, flag 2 = item.
+
+**Flag 7 = sprite priority (M6 A2).** `fset(id, 7, True)` puts a direct
+`spr()` draw in the priority band: OVER map layers 0-1, UNDER map layers
+2-3, in any call order. Map tiles drawn by `draw_map` ignore the bit
+(they render at their layer's band). Sprites without bit 7 are unaffected.
 
 ## Input (string keys, NOT pygame constants)
 
@@ -315,7 +329,9 @@ py16.set_sample_base_note(slot, 30)        # change pitch reference
 ## Math helpers
 
 ```python
-py16.rnd(max=1.0)                          # random float 0..max
+py16.rnd(max=1.0)                          # random float 0..max (seeded)
+py16.seed(n)                               # reseed the engine RNG
+                                           # (deterministic runs/replays)
 py16.flr(v)                                # floor
 py16.ceil(v)                               # ceiling
 py16.abs_(v)                               # abs (note underscore!)
@@ -336,6 +352,12 @@ py16.save_cart("game.pdf")                 # save as PDF with manual
 py16.export_pdf("game.pdf", title=, author=)  # explicit PDF export
 py16.load_cart("game.p16")                 # load (also handles .pdf)
 
+py16.snapshot()                            # machine state as JSON-safe dict
+py16.restore(snap)                         # restore it (save states, M4)
+# save_cart also writes game.sheet.png (diffable sprite sheet; the loader
+# prefers it over the embedded base64). Edit PNG = retexture, edit JSON
+# "pal_rgb" = recolor, "map"/"map_layers"/"flags" = level/behavior data.
+
 # Cart switching at runtime:
 py16.run_cart("other.p16")                 # reset, replace current cart
 py16.push_cart("menu.p16")                 # remember current, run other
@@ -343,6 +365,22 @@ py16.pop_cart()                            # back to previous cart
 py16.go_to_bios()                          # back to BIOS screen
 py16.toggle_fullscreen()                   # F11 equivalent
 ```
+
+## Agent / host surface (NOT callable from carts)
+
+Carts get `update`/`draw`/`init` driven by the engine. Hosts (CLI, tests,
+MCP clients) use these; inside cart code `py16.run`/`py16.step` raise
+`CartSecurityError`:
+
+```console
+py16 run game.p16 --headless --frames 60 --screenshot out.png
+                   # exit 0/1/2; --seed N --hash --hashes --quiet
+python -m py16 mcp # JSON-RPC 2.0 over stdio (MCP server, agents)
+```
+
+MCP/JSON-RPC methods (also as MCP tools via `tools/call`): `boot`,
+`step`, `screenshot`, `state_get`, `state_set`, `input_inject`, `reset`,
+`snapshot`, `restore`. Full contract: `docs/agent_api.md`.
 
 ## Manual format (for PDF export)
 
