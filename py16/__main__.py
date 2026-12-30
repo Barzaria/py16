@@ -8,6 +8,7 @@ Behavior:
   py16 run CART [opts]  -> headless programmatic run (CI/agents):
                            --headless --frames N --screenshot OUT.png
                            --quiet --seed N --hash --hashes
+  py16 mcp              -> JSON-RPC 2.0 / MCP server over stdio (agents)
   py16 --cleanup-cache  -> cleans the PDF cover cache
   py16 --cache-stats    -> shows cache stats
 """
@@ -215,6 +216,9 @@ def main():
         sys.exit(0)
     if args and args[0] == "run":
         sys.exit(_cmd_run(args[1:]))
+    if args and args[0] == "mcp":
+        from py16 import mcp
+        sys.exit(mcp.main(args[1:]))
 
     import py16
 

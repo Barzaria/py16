@@ -49,6 +49,14 @@ Engine RNGs all draw from one shared stream (mathx.rnd, particles,
 scanline jitter), so one `py16.seed(n)` makes a whole run reproducible.
 """
 
+# The pygame import banner must never pollute an embedding host's
+# stdout (the `py16 mcp` stdio protocol channel, CI logs): suppress it
+# before anything imports pygame. Explicit PYGAME_HIDE_SUPPORT_PROMPT
+# in the environment still wins (setdefault).
+import os as _os
+_os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+del _os
+
 # ----------------------------------------------------------------------
 # constants and main loop
 # ----------------------------------------------------------------------

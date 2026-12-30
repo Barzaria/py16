@@ -188,28 +188,22 @@ def test_m4_snapshot(tmp_path, engine):
 
 
 # ----------------------------------------------------------------------
-# M5 - MCP server surface
+# M5 - MCP server surface (landed: was xfail[M5-mcp])
 # ----------------------------------------------------------------------
 MCP_METHODS = ("boot", "step", "screenshot", "state_get", "state_set",
-               "input_inject", "snapshot", "restore")
+               "input_inject", "reset", "snapshot", "restore")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="xfail[M5-mcp]: `py16 mcp` / py16.mcp exposes boot, step,"
-           " screenshot, state_get, state_set, input_inject, snapshot,"
-           " restore over JSON-RPC")
 def test_m5_mcp(tmp_path):
-    try:
-        mod = importlib.import_module("py16.mcp")
-    except ImportError:
-        mod = None
-    if mod is not None:
-        missing = [n for n in MCP_METHODS
-                   if not callable(getattr(mod, n, None))]
-        assert not missing, f"py16.mcp is missing methods: {missing}"
-        return
-    # fallback: the `py16 mcp` subcommand must exist and exit 0 on --help
+    """xfail[M5-mcp]: `py16 mcp` / py16.mcp exposes boot, step,
+    screenshot, state_get, state_set, input_inject, snapshot, restore
+    over JSON-RPC. (Landed in M5: the module-level Luna surface also
+    carries `reset()`, and the `py16 mcp` CLI dispatch exists.)"""
+    mod = importlib.import_module("py16.mcp")
+    missing = [n for n in MCP_METHODS
+               if not callable(getattr(mod, n, None))]
+    assert not missing, f"py16.mcp is missing methods: {missing}"
+    # the CLI dispatch exists too: `py16 mcp --help` exits 0
     env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
                HOME=str(tmp_path), USERPROFILE=str(tmp_path),
                PYGAME_HIDE_SUPPORT_PROMPT="1")
@@ -218,7 +212,8 @@ def test_m5_mcp(tmp_path):
         capture_output=True, text=True, timeout=60,
         cwd=str(tmp_path), env=env)
     assert proc.returncode == 0, (
-        "neither a py16.mcp module nor a `py16 mcp` subcommand exists")
+        "`py16 mcp --help` did not exit 0: "
+        + (proc.stdout + proc.stderr)[-500:])
 
 
 # ----------------------------------------------------------------------
