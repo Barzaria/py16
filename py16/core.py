@@ -323,10 +323,13 @@ def _draw_cart_load_error(err):
     _text("CHECK FILE OR FIX SYNTAX",
           4, HEIGHT - 5, 7)
 
-def run(update_func=None, draw_func=None, init_func=None):
+def run(update_func=None, draw_func=None, init_func=None, max_frames=None):
     """main loop.
     If update_func and draw_func are None, BIOS starts.
-    Otherwise the given cart runs."""
+    Otherwise the given cart runs.
+    max_frames (or state.max_frames, used by the `py16 run` CLI) bounds the
+    loop: run() then returns after that many frames instead of running
+    until the window is closed."""
     # Auto-detect the caller's source file if cart_code_file isn't set.
     # This lets a standalone .py cart be exported as PDF (with full code
     # listing and @manual block) without an explicit set_code_file() call
@@ -367,7 +370,10 @@ def run(update_func=None, draw_func=None, init_func=None):
         init_func()
 
     running = True
-    while running:
+    if max_frames is None:
+        max_frames = getattr(state, "max_frames", None)
+    frame_target = (state.frame_count + max_frames) if max_frames else None
+    while running and (frame_target is None or state.frame_count < frame_target):
         state.keys_prev = state.keys.copy()
         state.mouse_btn_prev = list(state.mouse_btn)
 
@@ -566,4 +572,4 @@ def run(update_func=None, draw_func=None, init_func=None):
         state.frame_count += 1
 
     pygame.quit()
-    sys.exit()
+    return

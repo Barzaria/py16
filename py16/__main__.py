@@ -5,6 +5,8 @@ Behavior:
   py16                  -> starts without cart, opens BIOS or boot cart
   py16 cart.p16         -> starts the given cart directly
   py16 cart.pdf         -> dito
+  py16 run CART [opts]  -> headless programmatic run (CI/agents):
+                           --headless --frames N --screenshot OUT.png --quiet
   py16 --cleanup-cache  -> cleans the PDF cover cache
   py16 --cache-stats    -> shows cache stats
 """
@@ -84,6 +86,86 @@ def _cmd_cleanup_cache(args):
             print(f"  ... and {len(result['removed_files']) - 20} more")
     return 0
 
+def _cmd_run(argv):
+    """Headless programmatic run: `py16 run CART [--frames N] ...`.
+
+    Never opens a window. Exit codes: 0 ok, 1 cart error / no frames,
+    2 usage error (bad --frames, cart not found).
+    """
+    import argparse
+    p = argparse.ArgumentParser(
+        prog="py16 run",
+        description="Run a cart headless for N frames (programmatic entry).")
+    p.add_argument("cart", help="Python cart (.py) or engine cart (.p16/.pdf)")
+    p.add_argument("--headless", action="store_true",
+                   help="run without a window (always the case for 'run')")
+    p.add_argument("--frames", type=int, default=600,
+                   help="number of frames to run (default 600)")
+    p.add_argument("--screenshot", metavar="OUT.PNG",
+                   help="save the last frame as a PNG")
+    p.add_argument("--quiet", action="store_true",
+                   help="suppress non-error output")
+    a = p.parse_args(argv)
+    if a.frames < 1:
+        print("py16 run: --frames must be >= 1", file=sys.stderr)
+        return 2
+    cart = os.path.abspath(a.cart)
+    if not os.path.exists(cart):
+        print(f"Cart not found: {cart}", file=sys.stderr)
+        return 2
+
+    # Headless before any pygame display init.
+    os.environ["SDL_VIDEODRIVER"] = "dummy"
+    os.environ["SDL_AUDIODRIVER"] = "dummy"
+    os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+
+    import contextlib
+    import io
+    import runpy
+
+    def _go():
+        import py16
+        from py16 import state
+        state.max_frames = a.frames
+        if cart.lower().endswith((".p16", ".pdf")):
+            py16.run_cart(cart)
+            py16.run()
+        else:
+            runpy.run_path(cart, run_name="__main__")
+        return getattr(state, "frame_count", 0)
+
+    buf = io.StringIO()
+    try:
+        if a.quiet:
+            with contextlib.redirect_stdout(buf):
+                frames = _go()
+        else:
+            frames = _go()
+    except SystemExit as e:                    # engine quit paths (e.g. countdown)
+        frames = 0
+        if isinstance(e.code, int) and e.code != 0:
+            return e.code
+    except Exception as e:
+        print(f"cart error: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+
+    if not frames:
+        print("py16 run: cart never produced a frame", file=sys.stderr)
+        return 1
+
+    if a.screenshot:
+        import pygame
+        from py16 import state
+        if getattr(state, "screen", None) is None:
+            print("py16 run: no screen to save", file=sys.stderr)
+            return 1
+        pygame.image.save(state.screen, a.screenshot)
+
+    if not a.quiet:
+        print(f"py16 run: {frames} frames")
+    return 0
+
+
 def main():
     args = sys.argv[1:]
 
@@ -95,6 +177,8 @@ def main():
     if args and args[0] in ("--help", "-h"):
         print(__doc__)
         sys.exit(0)
+    if args and args[0] == "run":
+        sys.exit(_cmd_run(args[1:]))
 
     import py16
 

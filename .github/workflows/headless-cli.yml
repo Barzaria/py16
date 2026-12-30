@@ -1,0 +1,35 @@
+name: Headless CLI
+
+# Boots one cart for N frames via the headless `py16 run` CLI (no window,
+# screenshot on exit) and runs the test suite, on every engine change and PR.
+on:
+  push:
+    paths:
+      - "py16/**"
+      - "tests/**"
+      - "tools/**"
+      - ".github/workflows/headless-cli.yml"
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  headless:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install
+        run: python -m pip install -e . pytest numpy pillow
+
+      - name: Test suite
+        run: python -m pytest tests/ -q
+
+      - name: Headless cart run
+        run: python -m py16 run examples/wiki/pong.py --headless --frames 60 --screenshot out.png
+
+      - name: Screenshot artifact check
+        run: test -s out.png

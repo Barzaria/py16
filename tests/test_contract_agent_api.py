@@ -80,13 +80,11 @@ def _fill_sprite(sprite_id, color_idx):
 
 
 # ----------------------------------------------------------------------
-# M1 - headless CLI
+# M1 - headless CLI (landed; formerly xfail[M1-headless-cli])
 # ----------------------------------------------------------------------
-@pytest.mark.xfail(
-    strict=True,
-    reason="xfail[M1-headless-cli]: `py16 run <cart> --headless --frames N"
-           " --screenshot out.png` exits 0 and writes a PNG, no window")
 def test_m1_headless_cli(tmp_path):
+    """`py16 run <cart> --headless --frames N --screenshot out.png` exits 0
+    and writes a PNG, no window."""
     cart = _write_cart(tmp_path, "cart.py", RND_CART)
     shot = tmp_path / "shot.png"
     env = dict(os.environ,
