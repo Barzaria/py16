@@ -25,6 +25,7 @@ import time
 import pygame
 
 from . import state
+from . import sandbox
 from .core import WIDTH, HEIGHT
 from .graphics import cls, rectfill, rect, line, text
 
@@ -66,7 +67,8 @@ DEFAULT_CART_TEMPLATE = '''\
 # Open the PDF/Sprite/Map editors with F7/F1/F2.
 # @end
 
-import py16
+# The py16 API is pre-injected - no import needed (imports are
+# rejected by the sandbox; see docs/cart_api.md).
 
 def init():
     pass
@@ -400,31 +402,33 @@ def save_external_file():
 
 def execute_code():
     """
-    Kompiliert den Code, ruft init() auf, und ersets update/draw/init
-    in state. Return (ok, error_message).
+    Validates the cart code against the M3 sandbox whitelist, compiles
+    it, calls init(), and replaces update/draw/init in state. Return
+    (ok, error_message).
+
+    Raises sandbox.CartSecurityError (fail closed, loud, naming the
+    offending construct) if the code contains forbidden constructs;
+    syntax/runtime errors are returned as (False, message) instead.
     """
     code_text = _lines_to_text(state.ce_lines)
     state.cart_code = code_text
+    fname = state.cart_code_file or "<cart>"
 
-    # Erst syntaktisch check
+    # M3 strict machine: AST whitelist + name policy first, then compile.
+    # CartSecurityError deliberately propagates to the caller.
     try:
-        compiled = compile(code_text, state.cart_code_file or "<cart>", "exec")
+        compiled = sandbox.compile_cart_code(code_text, fname)
     except SyntaxError as e:
         return False, f"SYNTAX ERROR LINE {e.lineno}: {e.msg}"
 
-    # Globals for cart code: expose entire py16 API
-    import py16
-    cart_globals = {
-        "__name__": "__cart__",
-        "__file__": state.cart_code_file or "<cart>",
-        "py16": py16,
-    }
-    # Auch direkte Funktionen available machen (ohne py16.-Praefix)
-    for name in py16.__all__:
-        cart_globals[name] = getattr(py16, name)
+    # Globals for cart code: the sandboxed py16 API facade + injected
+    # API names + safe builtins (no __import__/open/eval/...).
+    cart_globals = sandbox.build_cart_globals(fname)
 
     try:
         exec(compiled, cart_globals)
+    except sandbox.CartSecurityError:
+        raise
     except Exception as e:
         import traceback
         tb = traceback.format_exc(limit=3)
@@ -581,7 +585,10 @@ def code_editor_update():
                 else:
                     _insert_text("    ")
         elif ev == pygame.K_F9:
-            ok, msg = execute_code()
+            try:
+                ok, msg = execute_code()
+            except sandbox.CartSecurityError as e:
+                ok, msg = False, f"CART SECURITY ERROR: {e}"
             _set_status(msg, 11 if ok else 8)
         else:
             # Druckbare Zeichen

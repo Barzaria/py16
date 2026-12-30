@@ -124,13 +124,11 @@ def test_m2_determinism(tmp_path, engine):
 
 
 # ----------------------------------------------------------------------
-# M3 - sandbox
+# M3 - sandbox (landed: was xfail[M3-sandbox])
 # ----------------------------------------------------------------------
-@pytest.mark.xfail(
-    strict=True,
-    reason="xfail[M3-sandbox]: carts with `import os`/os.system/open(...)"
-           " are rejected at load/exec time")
 def test_m3_sandbox(tmp_path, engine):
+    """xfail[M3-sandbox]: carts with `import os`/os.system/open(...)
+    are rejected at load/exec time."""
     from py16 import cart as cart_mod
     from py16 import cart_runtime
 

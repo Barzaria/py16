@@ -1,0 +1,265 @@
+# py16 Cart API — the legal surface of sandboxed cart code
+
+This document is the authoritative reference for what cart code may do
+inside the py16 strict machine (M3). It feeds the LLM cheat sheets: a
+tool writing carts must stay inside this surface or the cart is rejected
+at load time.
+
+## Trust boundary
+
+Two execution zones, deliberately different:
+
+| Zone | What | How it runs | Sandbox |
+|---|---|---|---|
+| **Sandboxed** | Code **strings** from cartridges: `.p16`/`.pdf` cart code, code typed or pasted into the F6 code editor and run with F9 (including external files pulled into the editor buffer) | `cart_runtime._load_cart_file()` → `code_editor.execute_code()` | **yes** — strict machine |
+| **Not sandboxed** | Standalone `.py` cart files | `py16 run cart.py`, `python cart.py`, `runpy` | no — a user-chosen program, like any script |
+
+Rule of thumb: a cartridge is **untrusted content** (it may come from a
+downloaded cart, a PDF, or an agent), so its code string gets the strict
+machine. A `.py` file the user explicitly launches is a program the user
+chose to run, exactly like any other Python script.
+
+Known asymmetry on purpose: the same source text is sandboxed when it
+lives in a cart code string or the editor buffer, and unrestricted when
+run as a standalone `.py` program.
+
+## How rejection works
+
+Fail-closed and loud. Every code string is checked **statically** (AST
+whitelist + name/attribute policy) *before any of its code runs*; the
+exec namespace is restricted again at runtime. A rejected cart raises
+`py16.sandbox.CartSecurityError` naming the offending construct and its
+line, e.g.:
+
+    <cart>:1: import statements are not allowed in cart code (found: 'import os')
+    <cart>:1: name 'open' is not part of the cart API (no imports, file IO or OS access inside carts)
+    <cart>:1: dunder attribute '__class__' is not allowed in cart code
+
+The engine keeps its previous state; the F6/F9 editor shows
+`CART SECURITY ERROR: ...` in the status bar and `cart_runtime` cart
+switches abort with the error recorded for display. Nothing of the
+rejected cart executes — not even `init()`.
+
+This is a **first barrier** against accidental or malicious carts, **NOT
+a hardened security boundary**. See "Residual risks" below.
+
+## The cart language (AST whitelist)
+
+Allowed: ordinary Python — module-level code, `def`/`class`, `lambda`,
+assignments (incl. `:=` and annotations), `for`/`while`/`if`, `with`,
+`try`/`except`/`finally`/`raise`, `match`, comprehensions and generator
+expressions, `yield`, f-strings, slicing, starred expressions, all usual
+operators (arithmetic, bitwise, comparison, boolean), `global`/
+`nonlocal`, `pass`/`break`/`continue`, `assert`.
+
+Forbidden constructs (each raises `CartSecurityError`):
+
+| Construct | Reason |
+|---|---|
+| `import ...` / `from ... import ...` | the py16 API is pre-injected (see below); nothing else may be imported |
+| `async def` / `async for` / `async with` / `await` | no async machinery in the cart machine |
+| `except*` (`TryStar`) | not part of the cart language |
+| `type X = Y` (`TypeAlias`) | not part of the cart language |
+| any syntax node outside the whitelist | fail-closed against unknown/new syntax |
+
+A cart defines `init()`, `update()` and `draw()`; the engine drives them
+each frame. Do **not** call `py16.run()` from cart code (it is
+engine-internal, see below).
+
+## Name and attribute policy
+
+* Legal names: names bound inside the cart itself (variables, functions,
+  classes, parameters, loop/comprehension/`match` targets), the safe
+  builtins below, and the injected py16 API names. Every other name is
+  rejected **at load time** — including `open`, `eval`, `exec`,
+  `compile`, `input`, `__import__`, `getattr`, `setattr`, `delattr`,
+  `globals`, `locals`, `vars`, `dir`, `breakpoint`.
+* Dunder policy: identifiers and attribute names starting with `__` are
+  rejected. Sole exceptions: `__name__` and `__file__`, which the engine
+  injects as cart metadata (`__name__` is `"__cart__"` inside a cart).
+  This blocks `__class__`, `__bases__`, `__mro__`, `__subclasses__`,
+  `__globals__`, `__builtins__`, `__import__`, `__init_subclass__`, …
+  Dunder string **dict keys** are rejected too (they would smuggle
+  dunder methods into `type(name, bases, dict)`).
+* Interpreter-internal attributes are rejected even without dunder
+  prefix: `gi_frame`, `gi_code`, `cr_frame`, `ag_frame`, `tb_frame`,
+  `f_back`, `f_globals`, `f_builtins`, `f_locals`, `f_code`, …
+  (a generator's `.gi_frame.f_globals['open']` would otherwise leak the
+  real builtins).
+
+## Safe builtins
+
+`abs, all, any, bool, callable, chr, dict, divmod, enumerate, filter,
+float, frozenset, hash, int, isinstance, iter, len, list, map, max, min,
+next, ord, pow, print, range, reversed, round, set, sorted,
+str, sum, tuple, type, zip`
+
+Exception classes that may be raised/caught:
+
+`Exception, ArithmeticError, AssertionError, AttributeError, IndexError,
+KeyError, NameError, NotImplementedError, OSError, OverflowError,
+RecursionError, RuntimeError, StopIteration, TimeoutError, TypeError,
+ValueError, ZeroDivisionError`
+
+(`True`/`False`/`None` are literals, not builtins.) Deliberately
+absent: `open`, `eval`, `exec`, `compile`, `input`, `__import__`,
+`getattr`/`setattr`/`delattr`, `globals`/`locals`, `vars`, `dir`,
+`breakpoint`, `help`, `exit`, `quit`, `super`, `object`, `memoryview`.
+
+## Injected namespace
+
+Inside cart code, **no import is needed** — the engine pre-injects:
+
+* `py16` — the API facade (all names below, via `py16.<name>`);
+* every API name **bare** — `cls(0)` works as well as `py16.cls(0)`;
+* `__name__` (`"__cart__"`) and `__file__` (the cart path).
+
+## py16 API reference
+
+All names below are available both bare and as `py16.<name>`, in every
+execution zone. Full `py16.__all__` minus the engine-internal `run`/
+`step` (see "Engine-internal").
+
+### core — constants
+
+| Name | Purpose |
+|---|---|
+| `WIDTH`, `HEIGHT` | logic screen size, 256×224 |
+| `SCALE`, `FPS` | display scale, 60 FPS target |
+| `SHEET_SIZE`, `SPRITES_PER_ROW`, `SPRITE_PIX` | sprite sheet geometry (256×256, 32×32 cels of 8×8) |
+| `MAP_W`, `MAP_H` | map size, 128×128 tiles |
+| `PALETTE` | the fixed 256-color table (index → (r, g, b)) |
+| `NUM_LAYERS`, `MAX_PARTICLES`, `NUM_SAMPLES`, `MAX_PLAYERS` | capacity constants |
+| `WAVE_SQUARE`, `WAVE_TRIANGLE`, `WAVE_SAW`, `WAVE_NOISE` | waveform selectors for `tone` |
+| `QuitRequested` | exception: raise it in cart code to quit cleanly |
+
+### graphics (`py16.graphics`)
+
+| Function | Purpose |
+|---|---|
+| `cls(color_index=0)` | clear the screen |
+| `pset(x, y, color_index)` / `pget(x, y)` | pixel write / read (palette index) |
+| `rect(x, y, w, h, c)` / `rectfill(...)` | outline / filled rectangle |
+| `line(x0, y0, x1, y1, c)` | line |
+| `circ(x, y, r, c)` / `circfill(...)` | outline / filled circle |
+| `text(string, x, y, c=7, upper=True)` | 5px bitmap font |
+| `camera(x=0, y=0)` | scroll offset for all drawing |
+| `clip(x=None, y=None, w=None, h=None)` | clip rectangle (None = full screen) |
+| `pal(c0=None, c1=None)` | palette entry remap (`pal()` resets). Note: single-argument `pal(c0)` is invalid |
+| `palt(color_index=None, transparent=True)` | per-color transparency for sprites |
+| `blend_mode(mode="normal", alpha=128)` | `"normal"` / additive-style blend control |
+
+### sprites (`py16.sprites`)
+
+| Function | Purpose |
+|---|---|
+| `sset(x, y, color_index)` / `sget(x, y)` | sprite-sheet pixel write / read |
+| `spr(sprite_id, x, y, w=1, h=1, flip_x=False, flip_y=False)` | draw sprite cel(s) |
+| `load_spritesheet(filename)` | load a PNG sheet (standalone programs; needs real files) |
+
+### maps and flags (`py16.maps`)
+
+| Function | Purpose |
+|---|---|
+| `mset(cel_x, cel_y, sprite_id, layer=0)` / `mget(cel_x, cel_y, layer=0)` | map tile write / read (3 layers) |
+| `mclear(layer=0)` | clear one map layer |
+| `draw_map(cel_x, cel_y, sx, sy, cel_w, cel_h, layer_flag=-1, layer=0)` | blit a map region to the screen |
+| `fset(sprite_id, flag_index, value=True)` / `fget(sprite_id, flag_index=None)` | per-sprite flags (bit 0..7) |
+
+### mode7 / scanlines / splitscreen
+
+| Function | Purpose |
+|---|---|
+| `mode7(...)` | pseudo-3D floor transform |
+| `mode7_wave`, `mode7_earthquake`, `mode7_tunnel`, `mode7_curve` | mode7 effects |
+| `scanline_apply` | CRT-style scanlines |
+| `scanline_wave`, `scanline_jitter`, `scanline_lens`, `scanline_interlace`, `scanline_pinch` | scanline effects |
+| `split_layout`, `viewport`, `for_each_player`, `viewport_rect`, `num_viewports`, `viewport_local` | multiplayer split-screen |
+
+### input (`py16.input`, `py16.controller`)
+
+| Function | Purpose |
+|---|---|
+| `btn(key_name, player=0)` / `btnp(key_name, player=0)` | button held / pressed-this-frame. Keys: `'left' 'right' 'up' 'down' 'z' 'x' 'a' 's' 'w' 'd' 'q' 'e'` etc. |
+| `mouse_x()`, `mouse_y()` | mouse position (logic coords) |
+| `mouse_btn(idx=0)` / `mouse_btnp(idx=0)` | mouse button held / pressed |
+| `player_connected(p)`, `player_count()`, `player_name(p)`, `num_controllers()` | gamepad presence |
+
+### audio (`py16.audio`, `py16.tracker`)
+
+| Function | Purpose |
+|---|---|
+| `tone(pitch, duration_ms=100, wave=WAVE_SQUARE, channel=-1, ...)` | play one tone |
+| `sfx(sfx_id, channel=-1)` | play a tracker SFX patch |
+| `music(track_id, fade_ms=0)` | start/stop a music track |
+
+### samples (`py16.samples`)
+
+| Function | Purpose |
+|---|---|
+| `load_sample(slot, path, base_note=None, name=None)` | load a WAV into a sample slot (needs real files) |
+| `play_sample(slot, note=None, channel=-1, volume=1.0)` | play a sample |
+| `clear_sample(slot)`, `set_sample_name(slot, name)`, `set_sample_base_note(slot, note)` | sample slot maintenance |
+
+### particles (`py16.particles`)
+
+| Function | Purpose |
+|---|---|
+| `particle(x, y, vx=0, vy=0, life=60, color=7, ...)` | spawn one particle |
+| `burst(x, y, count=20, color=8, life=30, speed=2.0, size=1, ...)` | spawn a burst |
+| `particles_update()`, `particles_draw()`, `particles_clear()`, `particles_count()` | particle system control |
+| `Emitter` | reusable emitter class |
+| `burst_explosion(x, y, color=8)`, `burst_sparks(...)`, `burst_smoke(...)`, `burst_confetti(...)` | canned effects |
+
+### mathx (`py16.mathx`)
+
+| Function | Purpose |
+|---|---|
+| `rnd(max_val=1.0)` | deterministic-seeded uniform random |
+| `seed(n=None)` | reseed the engine RNG (harmless; allowed in carts) |
+| `get_rng_state()` / `set_rng_state(rng_state)` | snapshot/restore the RNG stream |
+| `flr(v)`, `ceil(v)`, `abs_(v)`, `mid(a, b, c)` | floor / ceil / abs / median |
+| `sin(v)`, `cos(v)`, `atan2(y, x)`, `sqrt(v)` | trig (radians) |
+| `t()` | frames since start (cumulative frame counter) |
+| `fps()` | measured FPS |
+
+### cart and runtime (`py16.cart`, `py16.cart_runtime`, `py16`)
+
+| Function | Purpose |
+|---|---|
+| `run_cart(path)` | discard the current cart, boot `path` (deferred to between frames) |
+| `push_cart(path)` / `pop_cart()` | cart stack: run another cart, return later |
+| `cart_stack_depth()` / `current_cart_file()` | cart stack info |
+| `save_cart(filename="cart.p16")` / `load_cart(filename="cart.p16")` | cart save / load (writes/reads a file — by design) |
+| `set_code_file(path)` | point the F6 editor at an external `.py` (often `__file__`) |
+| `set_cart_code(code_text)` | set the cart code/editor buffer programmatically |
+| `go_to_bios()` | return to the BIOS screen |
+| `export_pdf(filename, title=None, author=None)` | write a PDF cart (needs reportlab+pypdf) |
+| `get_cart_cover(pdf_path, cell_w=64, cell_h=48)` | read a PDF cover (needs pymupdf) |
+| `toggle_fullscreen()` | display mode toggle |
+
+## Engine-internal (NOT available inside carts)
+
+| Name | Why |
+|---|---|
+| `py16.run(...)` | starts the host frame loop — the engine already drives `init`/`update`/`draw`; a nested `run()` would re-enter the loop |
+| `py16.step()` | the per-frame host primitive for scripted/agent runs (`py16 run`, tests, MCP); a cart calling it would recurse into the frame |
+
+Referencing them raises `CartSecurityError` (bare `run`/`step` at load
+time; `py16.run`/`py16.step` at call time through the API facade).
+Host-side drivers (`py16 run` CLI, tests, the future MCP server) use
+them freely — they are outside cart code.
+
+## Residual risks (why this is a first barrier, not a sandbox OS)
+
+* `while True:` is not limited — a cart can hang the frame loop.
+* Memory growth is not limited.
+* `save_cart`/`load_cart`/`export_pdf`/`load_spritesheet`/`load_sample`
+  keep their real file semantics (they are documented API) — a
+  malicious cart can write a `.p16`/`.pdf` to any path it can name.
+* String-key escapes through `type(name, bases, dict)` built indirectly
+  (`dict([('__x__', f)])`) are not all pattern-matched — but any dunder
+  reachable afterwards is still blocked by the name/attribute policy.
+
+True isolation (one subprocess per cart, resource limits) is future
+work; this document will be updated when it lands.

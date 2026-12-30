@@ -448,8 +448,12 @@ def step(update_func=None, draw_func=None):
                 elif event.key == pygame.K_F9 and state.editor_mode != "code":
                     # F9 outside code editor: reload cart code
                     from . import code_editor
+                    from .sandbox import CartSecurityError
                     code_editor._ensure_state()
-                    ok, msg = code_editor.execute_code()
+                    try:
+                        ok, msg = code_editor.execute_code()
+                    except CartSecurityError as e:
+                        ok, msg = False, f"CART SECURITY ERROR: {e}"
                     print(f"[F9] {msg}")
                 elif event.key == pygame.K_F5:
                     _save_current_cart(also_pdf=True)
