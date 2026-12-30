@@ -14,6 +14,7 @@ mini-game or menu to be its own cart that returns with pop_cart()
 back zum callden Cart kommt.
 """
 
+import copy
 import os
 import io
 
@@ -29,80 +30,62 @@ def _ensure_state():
         state.next_cart_action = None  # ("run"|"push"|"pop", path)
 
 # ----------------------------------------------------------------------
-# SNAPSHOT
+# SNAPSHOT (M4: serializable machine state)
 # ----------------------------------------------------------------------
 
 def _snapshot_engine():
-    """Snapshot of all relevant state fields.
-    Placed on the stack so pop_cart() can restore."""
-    import pygame
+    """Serializable snapshot of the complete machine state (M4).
 
-    # Copy sprite sheet as bytes buffer (else shared-mutable)
-    sheet_copy = None
-    if state.sprite_sheet is not None:
-        sheet_copy = pygame.Surface(state.sprite_sheet.get_size())
-        sheet_copy.blit(state.sprite_sheet, (0, 0))
-
-    snap = {
-        "sheet":          sheet_copy,
-        "map_data":       [list(row) for row in state.map_data] if state.map_data else None,
-        "sprite_flags":   list(state.sprite_flags) if state.sprite_flags else None,
-        "sfx_patches":    [_clone_sfx(p) for p in getattr(state, "sfx_patches", [])],
-        "music_patterns": [dict(p, channels=list(p["channels"])) for p in getattr(state, "music_patterns", [])],
-        "music_tracks":   [list(t) for t in getattr(state, "music_tracks", [])],
-        "cart_code":      getattr(state, "cart_code", ""),
-        "cart_code_file": getattr(state, "cart_code_file", None),
-        "cart_update_fn": getattr(state, "cart_update_fn", None),
-        "cart_draw_fn":   getattr(state, "cart_draw_fn", None),
-        "cart_init_fn":   getattr(state, "cart_init_fn", None),
-        "cam":            (state.cam_x, state.cam_y),
-    }
-    return snap
-
-def _clone_sfx(patch):
-    return {
-        "speed":      patch["speed"],
-        "loop_start": patch["loop_start"],
-        "loop_end":   patch["loop_end"],
-        "notes":      [tuple(n) for n in patch["notes"]],
-    }
+    Internal helper for the push_cart() stack and the public
+    py16.snapshot(). The dict holds NO live pygame.Surfaces and NO
+    callables: the sprite sheet/screen travel as base64 RGB bytes and
+    the cart's functions as their rebindable code string. Full field
+    inventory + documented exclusions: see py16.snapstate."""
+    from . import snapstate
+    return snapstate.capture()
 
 def _restore_engine(snap):
-    """Restores engine state from a snapshot."""
-    import pygame
-    if snap["sheet"] is not None and state.sprite_sheet is not None:
-        state.sprite_sheet.blit(snap["sheet"], (0, 0))
-    if snap["map_data"] is not None:
-        state.map_data[:] = [list(row) for row in snap["map_data"]]
-    if snap["sprite_flags"] is not None:
-        state.sprite_flags[:] = list(snap["sprite_flags"])
-    if hasattr(state, "sfx_patches"):
-        for i, p in enumerate(snap["sfx_patches"]):
-            if i < len(state.sfx_patches):
-                state.sfx_patches[i] = _clone_sfx(p)
-    if hasattr(state, "music_patterns"):
-        for i, p in enumerate(snap["music_patterns"]):
-            if i < len(state.music_patterns):
-                state.music_patterns[i] = dict(p, channels=list(p["channels"]))
-    if hasattr(state, "music_tracks"):
-        for i, t in enumerate(snap["music_tracks"]):
-            if i < len(state.music_tracks):
-                state.music_tracks[i] = list(t)
-    state.cart_code      = snap["cart_code"]
-    state.cart_code_file = snap["cart_code_file"]
-    state.cart_update_fn = snap["cart_update_fn"]
-    state.cart_draw_fn   = snap["cart_draw_fn"]
-    state.cart_init_fn   = snap["cart_init_fn"]
-    state.cam_x, state.cam_y = snap["cam"]
+    """Restore engine state from a _snapshot_engine() snapshot.
 
-    # Clear editor state caches (doesn't fit new code)
-    if hasattr(state, "ce_lines"):
-        from . import code_editor
-        state.ce_lines = code_editor._text_to_lines(state.cart_code or "")
-        state.ce_cur_row = 0
-        state.ce_cur_col = 0
-        state.ce_sel_anchor = None
-        state.ce_dirty = False
+    The cart code string is re-bound first, THROUGH THE M3 SANDBOXED
+    path (sandbox.instantiate_cart_code; fail-closed on
+    CartSecurityError, engine state untouched), then the machine state
+    is applied. See py16.snapstate.apply()."""
+    from . import snapstate
+    snapstate.apply(snap)
+
+
+def snapshot():
+    """Public M4 API: full cross-run-observable machine state as a
+    JSON-safe dict (`snapshot_version`: 1, append-only data contract).
+
+    No live Surfaces or callables; `json.loads(json.dumps(snap)) == snap`
+    and `json.dumps(snap, sort_keys=True)` is byte-stable. Includes the
+    push_cart stack (key "cart_stack"). Field inventory and documented
+    exclusions: py16.snapstate module docstring."""
+    _ensure_state()
+    from . import snapstate
+    snap = snapstate.capture()
+    snap["cart_stack"] = [copy.deepcopy(e) for e in state.cart_stack]
+    return snap
+
+
+def restore(snap):
+    """Public M4 API: reconstruct everything captured by snapshot().
+
+    Rebuilds the sprite-sheet/screen surfaces from bytes and re-executes
+    sandbox-zone cart code strings through the M3 strict machine (so a
+    restored cart obeys the same trust boundary; fail-closed: a rejected
+    code string raises CartSecurityError and leaves the engine state
+    untouched). init() is deliberately NOT called - the snapshot's state
+    is authoritative; hosts wanting boot semantics call init() before
+    restore(). Restoring into a fresh boot continues the machine as if
+    uninterrupted (frame_count, RNG, particles, tracker phase, ...)."""
+    _ensure_state()
+    from . import snapstate
+    stack = copy.deepcopy(snap.get("cart_stack", []))
+    snapstate.apply(snap)     # fail-closed: nothing applied on error
+    state.cart_stack = stack
 
 # ----------------------------------------------------------------------
 # DEFER MECHANISM

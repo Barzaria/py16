@@ -36,6 +36,9 @@ Deterministic / scripted runs (agents, tests, CI):
     st = py16.get_rng_state()  # snapshot the RNG (cheap, picklable)
     py16.set_rng_state(st)     # ... and restore it
 
+    snap = py16.snapshot()     # full machine state as a JSON-safe dict
+    py16.restore(snap)         # ... restore it into any boot (M4)
+
     while py16.step():         # exactly one frame: input sampling,
         ...                    # update+draw+bookkeeping, no window,
                                # no sleeping, never sys.exit()
@@ -158,6 +161,7 @@ from .cart import save_cart, load_cart
 from .cart_runtime import (
     run_cart, push_cart, pop_cart,
     cart_stack_depth, current_cart_file,
+    snapshot, restore,
 )
 
 def go_to_bios():
@@ -261,4 +265,5 @@ __all__ = [
     "set_code_file", "set_cart_code",
     "run_cart", "push_cart", "pop_cart",
     "cart_stack_depth", "current_cart_file", "go_to_bios",
+    "snapshot", "restore",
 ]

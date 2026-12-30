@@ -156,14 +156,12 @@ def test_m3_sandbox(tmp_path, engine):
 
 
 # ----------------------------------------------------------------------
-# M4 - snapshots
+# M4 - snapshots (landed: was xfail[M4-snapshot])
 # ----------------------------------------------------------------------
-@pytest.mark.xfail(
-    strict=True,
-    reason="xfail[M4-snapshot]: py16.snapshot()/restore() exist; a snapshot"
-           " at frame N restored into a fresh boot reproduces the"
-           " continuous-run hash sequence")
 def test_m4_snapshot(tmp_path, engine):
+    """xfail[M4-snapshot]: py16.snapshot()/restore() exist; a snapshot
+    at frame N restored into a fresh boot reproduces the
+    continuous-run hash sequence."""
     assert callable(getattr(py16, "snapshot", None)), \
         "py16.snapshot() does not exist yet"
     assert callable(getattr(py16, "restore", None)), \

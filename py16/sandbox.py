@@ -54,6 +54,7 @@ __all__ = [
     "check_cart_code",
     "compile_cart_code",
     "build_cart_globals",
+    "instantiate_cart_code",
     "api_names",
 ]
 
@@ -376,3 +377,22 @@ def build_cart_globals(filename="<cart>"):
     for name in names:
         g[name] = getattr(py16, name)
     return g
+
+
+def instantiate_cart_code(source, filename="<cart>"):
+    """Sandboxed re-execution of a cart code string (M4 code rebind).
+
+    Same strict machine as ``code_editor.execute_code()`` -
+    ``compile_cart_code`` (static AST whitelist, fail-closed) plus the
+    restricted ``build_cart_globals`` namespace - but WITHOUT calling
+    ``init()``: a snapshot restore rebinds update/draw/init without
+    boot side effects. Returns the cart globals dict so the caller can
+    extract the ``update``/``draw``/``init`` callables.
+
+    Raises :class:`CartSecurityError` before any code runs when the
+    string violates the whitelist.
+    """
+    compiled = compile_cart_code(source, filename)
+    cart_globals = build_cart_globals(filename)
+    exec(compiled, cart_globals)
+    return cart_globals

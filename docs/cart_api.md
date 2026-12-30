@@ -231,12 +231,44 @@ execution zone. Full `py16.__all__` minus the engine-internal `run`/
 | `push_cart(path)` / `pop_cart()` | cart stack: run another cart, return later |
 | `cart_stack_depth()` / `current_cart_file()` | cart stack info |
 | `save_cart(filename="cart.p16")` / `load_cart(filename="cart.p16")` | cart save / load (writes/reads a file — by design) |
+| `snapshot()` / `restore(snap)` | machine-state save/restore as a JSON-safe dict (M4 save states; see below) |
 | `set_code_file(path)` | point the F6 editor at an external `.py` (often `__file__`) |
 | `set_cart_code(code_text)` | set the cart code/editor buffer programmatically |
 | `go_to_bios()` | return to the BIOS screen |
 | `export_pdf(filename, title=None, author=None)` | write a PDF cart (needs reportlab+pypdf) |
 | `get_cart_cover(pdf_path, cell_w=64, cell_h=48)` | read a PDF cover (needs pymupdf) |
 | `toggle_fullscreen()` | display mode toggle |
+
+## Save states: `snapshot()` / `restore()` (M4)
+
+**Cart-visible decision (M4):** `snapshot()` and `restore()` are pure
+state operations and are part of the sandboxed cart API — a cart may
+implement its own save states, exactly like `save_cart`/`load_cart`
+(both already exposed) are. They never re-enter the frame loop and have
+no file side effects.
+
+| Call | What it does |
+|---|---|
+| `snapshot()` | full cross-run-observable machine state as a JSON-safe dict: `frame_count`, the RNG stream, palette incl. `pal()`/`palt()` remap, sprite-sheet pixels + flags, all 4 map layers, camera + clip, blend mode, input state, tracker/sequencer + audio-channel state, sample slots, the particle system, cart identity (code string, code file, meta), screen pixels, and the cart stack. Versioned (`"snapshot_version": 1`, append-only). No live objects: `json.loads(json.dumps(snap)) == snap` holds. |
+| `restore(snap)` | reconstructs everything (sprite-sheet and screen surfaces are rebuilt from the captured pixels). Sandbox-zone cart code strings are **re-executed through the M3 strict machine** (same AST whitelist + restricted namespace as F9, fail-closed) to re-bind `update`/`draw`/`init` — a restored cart obeys the same trust boundary. `init()` is deliberately **not** called: the snapshot's state is authoritative. |
+
+Notes:
+
+* **Cart-local Python variables** (values a cart defines at top level)
+  are not machine state and cannot be serialized in general: restoring
+  re-executes the code string, which restarts them at their top-level
+  values. Keep durable gameplay state in what the machine observes, or
+  re-establish it after a restore (the host may call `init()` before
+  `restore()`).
+* Code loaded from **external `.py` files** (`set_code_file`) is host
+  program code, not a cartridge code string: `restore()` then restores
+  machine state only and leaves the driving `update`/`draw` to the
+  host-supplied functions.
+* Host instrumentation (e.g. the frame-hash hook) survives a restore;
+  derived caches (note sounds, glyphs) are cleared and rebuilt
+  identically on demand.
+* The complete field inventory and the documented exclusions live in
+  `py16/snapstate.py` (module docstring) — it is the data contract.
 
 ## Engine-internal (NOT available inside carts)
 

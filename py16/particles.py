@@ -204,6 +204,69 @@ def particles_count():
         return int(state.particles_alive.sum())
     return sum(1 for a in state.particles_alive if a)
 
+
+# ======================================================================
+# SNAPSHOT (M4: serializable state for py16.snapshot()/restore())
+# ======================================================================
+
+def serialize_state():
+    """JSON-safe particle state: {"next_slot", "alive", "rows"}.
+
+    ``rows`` holds the 12 field values of every ALIVE slot as
+    ``[slot, [x, y, vx, vy, ax, ay, life, life0, size, color, blend,
+    drag]]``. Dead slots are omitted: every spawn overwrites all fields
+    and update/draw only read alive rows, so stale data is unobservable.
+    Non-finite floats are normalized to 0.0 (JSON cannot round-trip
+    NaN/Inf with ==).
+    """
+    _ensure_state()
+
+    def _fin(v):
+        v = float(v)
+        return v if math.isfinite(v) else 0.0
+
+    rows = []
+    if _HAS_NUMPY:
+        alive = state.particles_alive
+        data = state.particles_data
+        for slot in range(MAX_PARTICLES):
+            if alive[slot]:
+                rows.append([slot, [_fin(data[slot][f])
+                                    for f in range(N_FIELDS)]])
+    else:
+        for slot in range(MAX_PARTICLES):
+            if state.particles_alive[slot]:
+                rows.append([slot, [_fin(v) for v in
+                                    state.particles_data[slot]]])
+    return {
+        "next_slot": int(state.particles_next_slot),
+        "alive": [bool(a) for a in state.particles_alive],
+        "rows": rows,
+    }
+
+
+def restore_state(snap):
+    """Rebuild the particle system from serialize_state() output."""
+    _ensure_state()
+    alive = snap.get("alive") or []
+    if _HAS_NUMPY:
+        state.particles_alive[:] = False
+        state.particles_data[:] = 0.0
+        for i in range(min(MAX_PARTICLES, len(alive))):
+            if alive[i]:
+                state.particles_alive[i] = True
+        for slot, fields in snap.get("rows") or []:
+            if 0 <= slot < MAX_PARTICLES:
+                state.particles_data[slot] = fields
+    else:
+        for i in range(MAX_PARTICLES):
+            state.particles_alive[i] = bool(alive[i]) if i < len(alive) else False
+            state.particles_data[i] = None
+        for slot, fields in snap.get("rows") or []:
+            if 0 <= slot < MAX_PARTICLES:
+                state.particles_data[slot] = [float(v) for v in fields]
+    state.particles_next_slot = int(snap.get("next_slot", 0))
+
 # ======================================================================
 # UPDATE (called once per frame)
 # ======================================================================

@@ -219,6 +219,8 @@ def _load_cart_p16(filename):
     # Code-Felder load (rueckwaertskompatibel with v1/v2)
     if "code" in cart:
         state.cart_code = cart["code"]
+        # Cartridge code strings are the sandboxed zone (M3/M4).
+        state.cart_code_sandboxed = True
     if "code_file" in cart:
         state.cart_code_file = cart["code_file"]
     if "meta" in cart:

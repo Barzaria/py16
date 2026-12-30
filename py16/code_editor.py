@@ -358,6 +358,9 @@ def _load_external_if_present():
             text = f.read()
         state.ce_lines = _text_to_lines(text)
         state.cart_code = text                  # Sync code into cart state
+        # External .py source = host program code (not the sandboxed
+        # cartridge-code zone): snapshot()/restore() must not re-exec it.
+        state.cart_code_sandboxed = False
         state.ce_last_mtime = os.path.getmtime(path)
         state.ce_dirty = False
         _set_status(f"LOADED: {os.path.basename(path)}", 11)
@@ -412,6 +415,7 @@ def execute_code():
     """
     code_text = _lines_to_text(state.ce_lines)
     state.cart_code = code_text
+    state.cart_code_sandboxed = True   # editor/cartridge code = strict machine
     fname = state.cart_code_file or "<cart>"
 
     # M3 strict machine: AST whitelist + name policy first, then compile.
