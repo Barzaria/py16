@@ -102,13 +102,11 @@ def test_m1_headless_cli(tmp_path):
 
 
 # ----------------------------------------------------------------------
-# M2 - determinism
+# M2 - determinism (landed: was xfail[M2-determinism])
 # ----------------------------------------------------------------------
-@pytest.mark.xfail(
-    strict=True,
-    reason="xfail[M2-determinism]: same cart + same py16.seed() -> identical"
-           " per-frame hash sequences across two runs")
 def test_m2_determinism(tmp_path, engine):
+    """xfail[M2-determinism]: same cart + same py16.seed() -> identical
+    per-frame hash sequences across two runs."""
     cart = _write_cart(tmp_path, "rnd_cart.py", RND_CART)
     n_frames = 24
 

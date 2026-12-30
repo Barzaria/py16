@@ -6,7 +6,8 @@ Behavior:
   py16 cart.p16         -> starts the given cart directly
   py16 cart.pdf         -> dito
   py16 run CART [opts]  -> headless programmatic run (CI/agents):
-                           --headless --frames N --screenshot OUT.png --quiet
+                           --headless --frames N --screenshot OUT.png
+                           --quiet --seed N --hash --hashes
   py16 --cleanup-cache  -> cleans the PDF cover cache
   py16 --cache-stats    -> shows cache stats
 """
@@ -91,6 +92,10 @@ def _cmd_run(argv):
 
     Never opens a window. Exit codes: 0 ok, 1 cart error / no frames,
     2 usage error (bad --frames, cart not found).
+    `--seed N` seeds the engine RNG (py16.seed) for reproducible runs;
+    `--hash` prints a sha256 of the final frame, `--hashes` one per
+    frame plus the final-hash line (same semantics as
+    tools/frame_hash.py: sha256 over pygame.image.tobytes(screen, "RGB")).
     """
     import argparse
     p = argparse.ArgumentParser(
@@ -105,6 +110,12 @@ def _cmd_run(argv):
                    help="save the last frame as a PNG")
     p.add_argument("--quiet", action="store_true",
                    help="suppress non-error output")
+    p.add_argument("--seed", type=int, default=None, metavar="N",
+                   help="seed the engine RNG (py16.seed) before running")
+    p.add_argument("--hash", action="store_true",
+                   help="print 'final-hash <sha256>' of the final frame")
+    p.add_argument("--hashes", action="store_true",
+                   help="print one sha256 per frame, then 'final-hash <sha256>'")
     a = p.parse_args(argv)
     if a.frames < 1:
         print("py16 run: --frames must be >= 1", file=sys.stderr)
@@ -123,10 +134,30 @@ def _cmd_run(argv):
     import io
     import runpy
 
+    # Per-frame hashes (`--hash` / `--hashes`), sha256 over the logic
+    # screen's RGB bytes like tools/frame_hash.py. Collected via the
+    # engine's per-frame hook and printed after the run so `--quiet`
+    # can suppress the cart's own output without eating the hashes.
+    hashes = []
+
+    def _hash_frame():
+        import hashlib
+        import pygame
+        from py16 import state as _st
+        hashes.append(hashlib.sha256(
+            pygame.image.tobytes(_st.screen, "RGB")).hexdigest())
+
     def _go():
         import py16
         from py16 import state
         state.max_frames = a.frames
+        # Programmatic runs must never pick up real gamepads: a physical
+        # controller would inject nondeterministic input (M2 audit).
+        state.controller_poll_enabled = False
+        if a.seed is not None:
+            py16.seed(a.seed)
+        if a.hash or a.hashes:
+            state.frame_hook = _hash_frame
         if cart.lower().endswith((".p16", ".pdf")):
             py16.run_cart(cart)
             py16.run()
@@ -163,6 +194,11 @@ def _cmd_run(argv):
 
     if not a.quiet:
         print(f"py16 run: {frames} frames")
+    if a.hashes:
+        for h in hashes:
+            print(h)
+    if a.hash or a.hashes:
+        print(f"final-hash {hashes[-1]}")
     return 0
 
 

@@ -64,3 +64,12 @@ edit_tile         = 1
 edit_map_cam      = [0, 0]
 edit_map_layer    = 0       # active map layer in editor (0..3)
 edit_picker_page  = 0
+
+# ----------------------------------------------------------------------
+# Deterministic / scripted stepping (M2)
+# ----------------------------------------------------------------------
+frame_hook = None               # optional callable, run once per step() after
+                                # the update/draw dispatch (used e.g. by
+                                # `py16 run --hashes` for per-frame hashing)
+controller_poll_enabled = True  # False = never touch real gamepads/joysticks
+                                # (headless programmatic runs, determinism)

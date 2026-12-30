@@ -257,12 +257,17 @@ def _execute_power(cmd):
         # subprocess instead of os.system to avoid shell injection
         # (cmd comes from user config, so trusted, but clean)
         subprocess.Popen(cmd, shell=True)
-        # Give the system a moment, then exit
-        import sys, time
+        # Give the system a moment before requesting the quit
+        import time
         time.sleep(0.5)
-        sys.exit(0)
     except Exception as e:
         _set_msg(f"POWER ERROR: {e}", 8)
+        return
+    # Library code must never exit the process (M2): raise the clean
+    # quit signal instead of sys.exit(); the main loop turns it into a
+    # normal return and the process exits through its entry point.
+    from .core import QuitRequested
+    raise QuitRequested()
 
 # ----------------------------------------------------------------------
 # ACTIVATION

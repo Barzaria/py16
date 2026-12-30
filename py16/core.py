@@ -1,14 +1,22 @@
 """
 py16.core
 =========
-Constants, palette, initialization and the main loop `run()`.
+Constants, palette, initialization, the single-frame `step()` primitive
+and the main loop `run()` (a thin loop over step() + flip + pacing).
 """
 
 import os
-import sys
 import pygame
 
 from . import state
+
+
+class QuitRequested(Exception):
+    """Clean quit signal (M2): library code raises this instead of
+    sys.exit() when the user asks to quit from deep inside the engine
+    (window close during the boot countdown, BIOS power-off).
+    core.step() turns it into a False return; core.run() catches it and
+    returns normally. Cart code may also raise it to quit cleanly."""
 
 # ======================================================================
 # KONSTANTEN
@@ -94,9 +102,13 @@ def _init_engine():
     from . import samples
     samples.init_state()
 
-    # Initialize gamepad / joystick subsystem
+    # Initialize gamepad / joystick subsystem. Skipped when disabled
+    # (headless programmatic runs): a real gamepad would inject
+    # nondeterministic input into supposedly reproducible runs.
     from . import controller as _controller
-    _controller.init()
+    _controller._ensure_state()
+    if getattr(state, "controller_poll_enabled", True):
+        _controller.init()
 
     # Set display mode from config
     _apply_display_mode()
@@ -171,13 +183,31 @@ def toggle_fullscreen():
     cfg["fullscreen"] = not cfg.get("fullscreen", False)
     _apply_display_mode()
 
+def _present_frame():
+    """Scale the logic screen onto the display (letterboxed when
+    fullscreen) and flip. Shared by run() and the boot countdown."""
+    scale = getattr(state, "display_scale", SCALE)
+    scaled = pygame.transform.scale(state.screen,
+                                    (WIDTH * scale, HEIGHT * scale))
+    surf = pygame.display.get_surface()
+    if getattr(state, "fullscreen", False):
+        # Black background for letterbox areas
+        surf.fill((0, 0, 0))
+        offset_x = (state.display_w - WIDTH * scale) // 2
+        offset_y = (state.display_h - HEIGHT * scale) // 2
+        surf.blit(scaled, (offset_x, offset_y))
+    else:
+        surf.blit(scaled, (0, 0))
+    pygame.display.flip()
+
 # ======================================================================
 # HAUPTSCHLEIFE
 # ======================================================================
 
 def _bios_countdown(boot_path):
     """Shows a countdown screen before auto-boot.
-    ESC cancels and stays in BIOS."""
+    ESC cancels and stays in BIOS. Closing the window raises
+    QuitRequested (clean quit; never sys.exit from library code)."""
     from . import config as _cfg
     from .graphics import cls as _cls, text as _text, rectfill as _rfill, rect as _rect
     import os as _os
@@ -190,8 +220,7 @@ def _bios_countdown(boot_path):
         # Read events so ESC counts
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
-                pygame.quit()
-                sys.exit()
+                raise QuitRequested()
             elif event.type == pygame.KEYDOWN:
                 if event.key in (pygame.K_ESCAPE,):
                     cancelled = True
@@ -216,18 +245,7 @@ def _bios_countdown(boot_path):
         _text(f"{remaining}", 130, 140, 7)
         _text("ESC OR ANY KEY = BIOS", 30, 180, 6)
 
-        scale = getattr(state, "display_scale", SCALE)
-        scaled = pygame.transform.scale(state.screen,
-                                        (WIDTH * scale, HEIGHT * scale))
-        surf = pygame.display.get_surface()
-        if getattr(state, "fullscreen", False):
-            surf.fill((0, 0, 0))
-            offset_x = (state.display_w - WIDTH * scale) // 2
-            offset_y = (state.display_h - HEIGHT * scale) // 2
-            surf.blit(scaled, (offset_x, offset_y))
-        else:
-            surf.blit(scaled, (0, 0))
-        pygame.display.flip()
+        _present_frame()
         state.clock.tick(FPS)
 
     if not cancelled:
@@ -323,57 +341,39 @@ def _draw_cart_load_error(err):
     _text("CHECK FILE OR FIX SYNTAX",
           4, HEIGHT - 5, 7)
 
-def run(update_func=None, draw_func=None, init_func=None, max_frames=None):
-    """main loop.
-    If update_func and draw_func are None, BIOS starts.
-    Otherwise the given cart runs.
-    max_frames (or state.max_frames, used by the `py16 run` CLI) bounds the
-    loop: run() then returns after that many frames instead of running
-    until the window is closed."""
-    # Auto-detect the caller's source file if cart_code_file isn't set.
-    # This lets a standalone .py cart be exported as PDF (with full code
-    # listing and @manual block) without an explicit set_code_file() call
-    # in its init(). Carts that DO call set_code_file themselves still
-    # take precedence, since their cart_code_file is already set.
-    if not getattr(state, "cart_code_file", None):
-        try:
-            import inspect
-            caller_frame = inspect.stack()[1]
-            caller_file = caller_frame.filename
-            if (caller_file
-                    and caller_file.endswith(".py")
-                    and os.path.exists(caller_file)):
-                from . import set_code_file as _set_code_file
-                _set_code_file(caller_file)
-        except Exception:
-            # Auto-detect is best-effort; never block startup over it.
-            pass
+def step(update_func=None, draw_func=None):
+    """Advance the engine by exactly one frame (M2 step API).
 
+    One frame = input/event sampling, the update+draw dispatch (cart
+    functions, BIOS or the editors) and the per-frame bookkeeping
+    (tracker tick, cart switch requests, recording capture, frame
+    counter). Usable in a plain Python loop without a window:
+
+        while py16.step():
+            ...
+
+    Deliberately NOT in step(): the display flip and the real-time
+    pacing (clock.tick(FPS)) -- those live in run() only, so step()
+    never sleeps and never opens or requires a window. Library code
+    never calls sys.exit(): a user quit surfaces as a False return
+    (a raised QuitRequested is turned into False as well).
+
+    update_func/draw_func fall back to the active cart functions
+    (state.cart_update_fn / state.cart_draw_fn). With no draw function
+    at all the console falls back to the BIOS without counting a frame
+    (exactly like run() always did).
+
+    Returns True while the program should keep running, False when the
+    user requested quit (window close, ESC outside an editor).
+
+    If state.frame_hook is set, it is called once per processed frame,
+    right after the update/draw dispatch (the point tools/frame_hash.py
+    takes its frame hashes at)."""
     # Lazy imports to avoid circular dependencies
-    from . import editors, cart, tracker, bios, cart_runtime, config
-
-    _init_engine()
-    cart_runtime._ensure_state()
-    bios._ensure_state()
-
-    bios_mode_initial = (update_func is None and draw_func is None)
-    if bios_mode_initial:
-        state.bios_active = True
-        # Check auto-boot: is there a boot cart?
-        boot = config.boot_cart_path()
-        if boot:
-            _bios_countdown(boot)
-    else:
-        state.bios_active = False
-
-    if init_func and not bios_mode_initial:
-        init_func()
+    from . import editors, tracker, bios, cart_runtime
 
     running = True
-    if max_frames is None:
-        max_frames = getattr(state, "max_frames", None)
-    frame_target = (state.frame_count + max_frames) if max_frames else None
-    while running and (frame_target is None or state.frame_count < frame_target):
+    try:
         state.keys_prev = state.keys.copy()
         state.mouse_btn_prev = list(state.mouse_btn)
 
@@ -398,7 +398,8 @@ def run(update_func=None, draw_func=None, init_func=None, max_frames=None):
             if event.type == pygame.QUIT:
                 running = False
             elif event.type in (pygame.JOYDEVICEADDED, pygame.JOYDEVICEREMOVED):
-                _controller.handle_event(event)
+                if getattr(state, "controller_poll_enabled", True):
+                    _controller.handle_event(event)
             elif event.type == getattr(pygame, "TEXTINPUT", -1):
                 state.text_input += event.text
                 state.text_input_seen = True
@@ -524,12 +525,16 @@ def run(update_func=None, draw_func=None, init_func=None, max_frames=None):
             if cur_draw is None:
                 # Nothing to draw (no cart loaded) -> go to the BIOS.
                 # update is optional: run(draw_func=draw) is valid.
+                # This is not a real frame: no bookkeeping, no frame
+                # count (the old loop's `continue` path).
                 state.bios_active = True
-                continue
+                return True
             try:
                 if cur_update is not None:
                     cur_update()
                 cur_draw()
+            except QuitRequested:
+                raise
             except Exception as e:
                 # Catch cart code errors instead of crashing the program
                 import traceback
@@ -540,6 +545,13 @@ def run(update_func=None, draw_func=None, init_func=None, max_frames=None):
                 for li, ln in enumerate(err.splitlines()[-6:]):
                     _text(ln[:60], 4, 16 + li * 8, 6)
                 _text("F6 EDITOR  ESC QUIT  F12 BIOS", 4, HEIGHT - 10, 7)
+
+        # The frame's pixels are final now: optional per-frame hook
+        # (e.g. hashing for `py16 run --hashes`, at the same point
+        # tools/frame_hash.py takes its frame hashes).
+        hook = getattr(state, "frame_hook", None)
+        if hook is not None:
+            hook()
 
         # Advance tracker each frame
         tracker.tick()
@@ -554,22 +566,82 @@ def run(update_func=None, draw_func=None, init_func=None, max_frames=None):
         recording.maybe_capture_frame()
         recording.draw_indicator()
 
-        # Skaliertes Bild aufs Display blit - with Letterbox bei fullscreen
-        scale = getattr(state, "display_scale", SCALE)
-        scaled = pygame.transform.scale(state.screen,
-                                        (WIDTH * scale, HEIGHT * scale))
-        surf = pygame.display.get_surface()
-        if getattr(state, "fullscreen", False):
-            # Black background for letterbox areas
-            surf.fill((0, 0, 0))
-            offset_x = (state.display_w - WIDTH * scale) // 2
-            offset_y = (state.display_h - HEIGHT * scale) // 2
-            surf.blit(scaled, (offset_x, offset_y))
-        else:
-            surf.blit(scaled, (0, 0))
-        pygame.display.flip()
-        state.clock.tick(FPS)
         state.frame_count += 1
+    except QuitRequested:
+        # Clean quit requested from deep inside library code (boot
+        # countdown window close, BIOS power-off) or by the cart: same
+        # contract as a user quit.
+        return False
+    return running
+
+
+def run(update_func=None, draw_func=None, init_func=None, max_frames=None):
+    """main loop: a thin loop over step() + frame presentation + pacing.
+    If update_func and draw_func are None, BIOS starts.
+    Otherwise the given cart runs.
+    max_frames (or state.max_frames, used by the `py16 run` CLI) bounds the
+    loop: run() then returns after that many frames instead of running
+    until the window is closed.
+    Never calls sys.exit(): a user quit (window close / ESC / QuitRequested
+    raised in library code) ends the loop and run() returns normally."""
+    # Auto-detect the caller's source file if cart_code_file isn't set.
+    # This lets a standalone .py cart be exported as PDF (with full code
+    # listing and @manual block) without an explicit set_code_file() call
+    # in its init(). Carts that DO call set_code_file themselves still
+    # take precedence, since their cart_code_file is already set.
+    if not getattr(state, "cart_code_file", None):
+        try:
+            import inspect
+            caller_frame = inspect.stack()[1]
+            caller_file = caller_frame.filename
+            if (caller_file
+                    and caller_file.endswith(".py")
+                    and os.path.exists(caller_file)):
+                from . import set_code_file as _set_code_file
+                _set_code_file(caller_file)
+        except Exception:
+            # Auto-detect is best-effort; never block startup over it.
+            pass
+
+    # Lazy imports to avoid circular dependencies
+    from . import editors, cart, tracker, bios, cart_runtime, config
+
+    try:
+        _init_engine()
+        cart_runtime._ensure_state()
+        bios._ensure_state()
+
+        bios_mode_initial = (update_func is None and draw_func is None)
+        if bios_mode_initial:
+            state.bios_active = True
+            # Check auto-boot: is there a boot cart?
+            boot = config.boot_cart_path()
+            if boot:
+                _bios_countdown(boot)
+        else:
+            state.bios_active = False
+
+        if init_func and not bios_mode_initial:
+            init_func()
+
+        if max_frames is None:
+            max_frames = getattr(state, "max_frames", None)
+        frame_target = (state.frame_count + max_frames) if max_frames else None
+        while frame_target is None or state.frame_count < frame_target:
+            frames_before = state.frame_count
+            keep_running = step(update_func, draw_func)
+            if state.frame_count != frames_before:
+                # A frame was rendered: present it and pace in real time.
+                # Frames without a draw function counted nothing and
+                # skipped both (the old loop's `continue` path).
+                _present_frame()
+                state.clock.tick(FPS)
+            if not keep_running:
+                break
+    except QuitRequested:
+        # Clean quit requested from library code (e.g. boot countdown,
+        # BIOS power-off): behave like a user quit -- just return.
+        pass
 
     pygame.quit()
     return

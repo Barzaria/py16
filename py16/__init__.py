@@ -29,6 +29,21 @@ Usage:
         py16.text("HELLO", 4, 4, 7)
 
     py16.run(update, draw, init)
+
+Deterministic / scripted runs (agents, tests, CI):
+
+    py16.seed(42)              # reproducible rnd()/particles/... stream
+    st = py16.get_rng_state()  # snapshot the RNG (cheap, picklable)
+    py16.set_rng_state(st)     # ... and restore it
+
+    while py16.step():         # exactly one frame: input sampling,
+        ...                    # update+draw+bookkeeping, no window,
+                               # no sleeping, never sys.exit()
+
+`py16.step()` is the per-frame primitive; `py16.run()` is a thin loop
+over it that adds the display flip and the real-time 60 FPS pacing.
+Engine RNGs all draw from one shared stream (mathx.rnd, particles,
+scanline jitter), so one `py16.seed(n)` makes a whole run reproducible.
 """
 
 # ----------------------------------------------------------------------
@@ -39,7 +54,7 @@ from .core import (
     SHEET_SIZE, SPRITES_PER_ROW, SPRITE_PIX,
     MAP_W, MAP_H,
     PALETTE,
-    run,
+    run, step, QuitRequested,
     toggle_fullscreen,
 )
 
@@ -133,6 +148,7 @@ from .mathx import (
     rnd, flr, ceil, abs_, mid,
     sin, cos, atan2, sqrt,
     t, fps,
+    seed, get_rng_state, set_rng_state,
 )
 
 # ----------------------------------------------------------------------
@@ -205,7 +221,8 @@ __all__ = [
     # Core
     "WIDTH", "HEIGHT", "SCALE", "FPS",
     "SHEET_SIZE", "SPRITES_PER_ROW", "SPRITE_PIX",
-    "MAP_W", "MAP_H", "PALETTE", "run", "toggle_fullscreen",
+    "MAP_W", "MAP_H", "PALETTE", "run", "step", "QuitRequested",
+    "toggle_fullscreen",
     # Graphics
     "camera", "clip",
     "cls", "pset", "pget",
@@ -238,7 +255,7 @@ __all__ = [
     # Math
     "rnd", "flr", "ceil", "abs_", "mid",
     "sin", "cos", "atan2", "sqrt",
-    "t", "fps",
+    "t", "fps", "seed", "get_rng_state", "set_rng_state",
     # Cart
     "save_cart", "load_cart", "export_pdf", "get_cart_cover",
     "set_code_file", "set_cart_code",
