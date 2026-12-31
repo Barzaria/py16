@@ -77,9 +77,10 @@ JSON-RPC `error` objects `{code, message}`.
 | `music_set` | `kind`: `"pattern"`\|`"track"`, `id`: int, `data`: object \| [int] | `{ok}` | `-32602` bad kind / id / shape |
 | `sfx_render_preview` | `patch_id`: int (0..63), `path`: str | `{ok, path}` (WAV, 44100/mono/16) | `-32000` not writable; `-32602` bad id / path |
 | `sample_set` | `slot`: int (0..15), `path`: str | `{ok, slot, path, name, format, base_note}` | `-32000` file missing; `-32602` bad slot / too large / unsupported format |
+| `art_generate` | `prompt`: str, `style`: `"sprite"`\|`"hero"`\|`"icon"` = `"sprite"`, `frames`: int = 1 (1..32), `seed`: int = 0, `out_dir`: str?, `backend`: `"auto"`\|`"fake"` = `"auto"` | `{ok, model, size, frames: [path], sheet: path}` | `-32602` bad prompt/style/frames/seed/out_dir/backend; `-32000` SD backend unavailable (names `PY16_SD_VENV`/`PY16_SD_DRIVER`) / generation failed / not writable |
 
 MCP protocol methods: `initialize`, `tools/list`, `tools/call`
-(dispatches to the nineteen tools above), `notifications/*` (accepted,
+(dispatches to the twenty tools above), `notifications/*` (accepted,
 never answered), `ping`.
 
 ### Method semantics
@@ -200,6 +201,23 @@ the verification surface (re-read it, hash it, diff renders).
 into sample slot 0-15 (instruments 8-23 in patches). Returns slot
 metadata only — never the embedded audio payload.
 
+**`art_generate(prompt, style="sprite", frames=1, seed=0, out_dir=None,
+backend="auto")`** — local stable-diffusion art at the sheet seam. Runs
+the art pipeline (`py16.artgen`): raw generation via the diffusion
+subprocess (`scripts/art_sd_driver.py` inside the `PY16_SD_VENV` venv),
+then the deterministic post-process in fixed order — background removal
+→ grid snap → palette quantization — so output lands palette-exact on
+the py16 table. Styles: `sprite` (16×16 props, `pixel-sprite-diffusion`,
+MIT), `hero` (64×64 characters, SDXL + pixel-art-xl LoRA), `icon`
+(32×32 `.p16img` icons). `frames` > 1 generates a reproducible batch
+(frame *i* uses `seed+i`); the returned `frames` paths are the raw
+candidates and `sheet` is the 256×256 sheet PNG ready for
+`sheet_import_png` (cels laid row-major from slot 0). `backend: "fake"`
+returns deterministic placeholder art (CI/smoke; no GPU). `backend:
+"auto"` fails loudly with the missing-venv message when no diffusion
+backend is present — never a silent fallback: agents must know when
+they got no real art. Models/licenses: `docs/art_sd_models.md`.
+
 ---
 
 ## 3. MCP layer (real clients)
@@ -208,7 +226,7 @@ metadata only — never the embedded audio payload.
 version (currently `2024-11-05` — spec-conformant negotiation), `capabilities:
 {"tools": {}}` and `serverInfo: {"name": "py16", "version": ...}`.
 
-`tools/list` -> the nineteen methods as tools, each with an `inputSchema`
+`tools/list` -> the twenty methods as tools, each with an `inputSchema`
 (names and shapes identical to §2 — `boot` takes `cart_path`, `step`
 takes `n`, `restore` takes `snap`, ...).
 
