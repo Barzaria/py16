@@ -36,10 +36,21 @@ RAW frames (before post-processing):
     {'ok': true, 'frames': ['<abs png paths>']} or
     {'ok': false, 'error': '...'}. Nonzero exit / bad JSON raises
     RuntimeError carrying the driver's stderr tail.
+  * ``ServerBackend(url, checkpoint=None)`` (py16.artserver) talks to
+    a user-run SD server on the LAN (ComfyUI or an AUTOMATIC1111-family
+    server) over plain stdlib HTTP - a first-class EQUAL alternative to
+    the local driver (default URL from env PY16_SD_SERVER). See the
+    py16.artserver module docstring for the request mapping.
   * ``FakeBackend()`` deterministic procedural sprite-like output for
     tests/CI: identical request -> byte-identical RGB frames (derived
     from sha256 of prompt/seed/frame_index/size). It ignores
     'driving' and anchor 'pose' (deterministic output unchanged).
+
+``pick_backend(kind='auto', server_url=None, ...)`` picks one of the
+three equal paths: 'server' when a URL is configured and detect_server
+succeeds, else 'subprocess' when the local driver is available, else a
+loud RuntimeError naming BOTH setup options (never a silent fallback
+to fake art).
 
 POST-PROCESS (fixed order, never reversed - grid recovery on
 quantized colors destroys the upscale-detection and reintroduces
@@ -86,6 +97,7 @@ except ImportError:                     # optional dependency (cart_pdf pattern)
     Image = None
     _HAS_PIL = False
 
+from .artserver import ServerBackend, detect_server   # noqa: F401 (re-export)
 from .core import PALETTE, SHEET_SIZE, SPRITES_PER_ROW, SPRITE_PIX
 
 # ----------------------------------------------------------------------
@@ -353,6 +365,59 @@ class SubprocessBackend:
                         f"driver listed missing frame {p}: {tail}")
                 frames.append(Image.open(fp).convert("RGB"))
             return frames
+
+
+# ======================================================================
+# BACKEND SELECTION (shared by `py16 art sd` and the MCP tool)
+# ======================================================================
+NO_BACKEND_MESSAGE = """no Stable Diffusion backend available.
+  (a) point at your own SD server: set PY16_SD_SERVER=http://host:8188 or pass --server URL (ComfyUI or AUTOMATIC1111-family)
+  (b) or use the bundled local driver: set PY16_SD_VENV + PY16_SD_DRIVER and download the models (docs/art_sd_models.md)"""
+
+
+def pick_backend(kind="auto", server_url=None, checkpoint=None,
+                 sd_venv=None, driver=None):
+    """Choose one of the three EQUAL generation paths.
+
+    'fake'       -> FakeBackend (explicit only)
+    'subprocess' -> SubprocessBackend(sd_venv, driver), forced
+    'server'     -> ServerBackend(server_url or env PY16_SD_SERVER,
+                                  checkpoint), forced
+    'auto'       -> server when a server URL is configured and
+                    detect_server() succeeds, else subprocess when the
+                    local driver is available, else RuntimeError naming
+                    both setup options (never a silent fallback to fake
+                    art).
+    """
+    if kind == "fake":
+        return FakeBackend()
+    if kind == "subprocess":
+        return SubprocessBackend(sd_venv=sd_venv, driver=driver)
+    url = server_url or os.environ.get("PY16_SD_SERVER") or ""
+    if kind == "server":
+        if not url:
+            raise RuntimeError(
+                "--backend server needs a server URL: set "
+                "PY16_SD_SERVER=http://host:8188 or pass --server URL "
+                "(ComfyUI or AUTOMATIC1111-family)")
+        return ServerBackend(url, checkpoint=checkpoint)
+    if kind == "auto":
+        if url and detect_server(url):
+            return ServerBackend(url, checkpoint=checkpoint)
+        probe = SubprocessBackend(sd_venv=sd_venv, driver=driver)
+        if probe.available():
+            return probe
+        lines = [NO_BACKEND_MESSAGE]
+        if url:
+            lines.append(f"  server: {url} did not answer as ComfyUI or "
+                         f"an AUTOMATIC1111-family server (GET "
+                         f"/object_info or /sdapi/v1/sd-models)")
+        lines.append(f"  PY16_SD_VENV={probe.venv!r} (needs bin/python), "
+                     f"PY16_SD_DRIVER={probe.driver!r} (needs the script). "
+                     "Refusing to fall back to fake art; pass "
+                     "--backend fake explicitly if that is what you want.")
+        raise RuntimeError("\n".join(lines))
+    raise ValueError(f"pick_backend: unknown kind {kind!r}")
 
 
 # ======================================================================

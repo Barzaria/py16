@@ -596,6 +596,7 @@ def test_cli_art_sd_cart_smoke(engine, capsys, tmp_path):
 def test_cli_art_sd_auto_backend_fails_without_env(monkeypatch, capsys,
                                                    tmp_path):
     from py16.__main__ import _cmd_art_sd
+    monkeypatch.delenv("PY16_SD_SERVER", raising=False)
     monkeypatch.setenv("PY16_SD_VENV", str(tmp_path / "no-venv"))
     monkeypatch.setenv("PY16_SD_DRIVER", str(tmp_path / "no-driver.py"))
     out = tmp_path / "o.png"
@@ -603,6 +604,7 @@ def test_cli_art_sd_auto_backend_fails_without_env(monkeypatch, capsys,
     assert rc == 1                               # no silent fallback
     err = capsys.readouterr().err
     assert "PY16_SD_VENV" in err and "PY16_SD_DRIVER" in err
+    assert "PY16_SD_SERVER" in err               # both options, equal
     assert not out.exists()
 
 

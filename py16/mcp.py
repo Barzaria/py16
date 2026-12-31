@@ -1153,9 +1153,12 @@ def art_generate(prompt, style="sprite", frames=1, seed=0, out_dir=None,
     reproducible batch (frame i derives from seed+i); `seed` is a
     non-negative integer (the diffusion driver rejects negatives). `backend` is "fake" (deterministic placeholder art for
     CI/smoke), "subprocess" (scripts/art_sd_driver.py in the
-    PY16_SD_VENV venv) or "auto" (subprocess when available, else a
-    loud error naming PY16_SD_VENV/PY16_SD_DRIVER - never a silent
-    fallback to fake art). Artifacts land in a deterministic
+    PY16_SD_VENV venv), "server" is not in this tool's enum (use
+    'auto' with PY16_SD_SERVER for the LAN server path) or "auto"
+    (a configured SD server first - env PY16_SD_SERVER, detected via
+    py16.artserver - then the subprocess when available, else a loud
+    error naming both setup options - never a silent fallback to fake
+    art). Artifacts land in a deterministic
     art_<16-hex> subdirectory of `out_dir` (default ~/.py16/art/; the
     sha256 covers prompt|style|frames|seed, re-runs overwrite):
     frame_%02d.png candidates (0-based), sheet.png (256x256, cels
@@ -1192,17 +1195,27 @@ def art_generate(prompt, style="sprite", frames=1, seed=0, out_dir=None,
     if backend == "fake":
         be = artgen.FakeBackend()
     else:
-        be = artgen.SubprocessBackend()
-        if not be.available():
-            # docs/agent_api.md policy: fail loudly, never a silent
-            # fallback to fake art - agents must know when they got
-            # no real art.
-            raise McpError(
-                "art_generate: SD backend unavailable - set PY16_SD_VENV "
-                "(the Stable Diffusion venv) and PY16_SD_DRIVER "
-                "(scripts/art_sd_driver.py); 'auto' never silently falls "
-                "back to fake art: agents must know when they got no "
-                "real art")
+        be = None
+        if backend == "auto":
+            # a configured SD server (PY16_SD_SERVER, reachable) is an
+            # equal, preferred option before the local driver path
+            server_url = os.environ.get("PY16_SD_SERVER") or ""
+            if server_url and artgen.detect_server(server_url):
+                try:
+                    be = artgen.ServerBackend(server_url)
+                except RuntimeError as e:
+                    raise McpError(f"art_generate: SD server error: {e}")
+        if be is None:
+            be = artgen.SubprocessBackend()
+            if not be.available():
+                # docs/agent_api.md policy: fail loudly, never a silent
+                # fallback to fake art - agents must know when they got
+                # no real art.
+                raise McpError(
+                    "art_generate: SD backend unavailable.\n"
+                    + artgen.NO_BACKEND_MESSAGE
+                    + "\n'auto' never silently falls back to fake art: "
+                    "agents must know when they got no real art")
 
     spec = artgen.STYLES[style]
     model, size = spec["model"], spec["size"]

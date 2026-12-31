@@ -10,7 +10,9 @@ Behavior:
                            --quiet --seed N --hash --hashes
   py16 mcp              -> JSON-RPC 2.0 / MCP server over stdio (agents)
   py16 art sd [opts]    -> deterministic art-generation pipeline
-                           (py16.artgen; --backend fake|subprocess|auto)
+                           (py16.artgen; --backend fake|subprocess|
+                           server|auto; --check reports which
+                           generation paths are available)
   py16 --cleanup-cache  -> cleans the PDF cover cache
   py16 --cache-stats    -> shows cache stats
 """
@@ -205,6 +207,52 @@ def _cmd_run(argv):
     return 0
 
 
+def _cmd_art_sd_check(server_url):
+    """`py16 art sd --check` doctor: report which generation paths are
+    available right now - server (URL, detected family, reachable or
+    not), local driver (venv+driver found or not, the missing env var
+    named), fake (always available) - plus a one-line hint for
+    enabling each missing one. Reuses detect_server() and
+    SubprocessBackend.available(); exit 0 always."""
+    from py16 import artgen
+    from py16.artserver import detect_server
+
+    print("py16 art sd --check: generation paths")
+    url = (server_url or os.environ.get("PY16_SD_SERVER") or "").strip()
+    if not url:
+        print("  server       : not configured - point at your own SD "
+              "server: set PY16_SD_SERVER=http://host:8188 or pass "
+              "--server URL (ComfyUI or AUTOMATIC1111-family)")
+    else:
+        family = detect_server(url)
+        if family:
+            print(f"  server       : available - {url} "
+                  f"(detected: {family})")
+        else:
+            print(f"  server       : unreachable - {url} did not answer "
+                  "as ComfyUI or an AUTOMATIC1111-family server - "
+                  "check the URL and that the server is running")
+    probe = artgen.SubprocessBackend()
+    if probe.available():
+        print(f"  local driver : available - PY16_SD_VENV={probe.venv!r}, "
+              f"PY16_SD_DRIVER={probe.driver!r}")
+    else:
+        missing = []
+        if not os.path.isfile(probe.python_bin()):
+            missing.append(f"PY16_SD_VENV={probe.venv!r} (needs bin/python)")
+        if not os.path.isfile(probe.driver):
+            missing.append(f"PY16_SD_DRIVER={probe.driver!r} "
+                           "(needs the script)")
+        print("  local driver : not available - missing "
+              + " and ".join(missing))
+        print("                 hint: use the bundled local driver: set "
+              "PY16_SD_VENV + PY16_SD_DRIVER and download the models "
+              "(docs/art_sd_models.md)")
+    print("  fake         : available - deterministic placeholder art "
+          "(--backend fake)")
+    return 0
+
+
 def _cmd_art_sd(argv):
     """Art-generation pipeline: `py16 art sd --prompt ... [opts]`.
 
@@ -226,9 +274,20 @@ def _cmd_art_sd(argv):
     p = argparse.ArgumentParser(
         prog="py16 art sd",
         description="Deterministic art generation (sprite sheets, "
-                    ".p16img, .p16canvas, .p16 carts).")
-    p.add_argument("--prompt", required=True,
-                   help="generation prompt")
+                    ".p16img, .p16canvas, .p16 carts).",
+        epilog=(
+            "generation paths (equal options):\n"
+            "  (a) point at your own SD server: set "
+            "PY16_SD_SERVER=http://host:8188 or pass --server URL "
+            "(ComfyUI or AUTOMATIC1111-family)\n"
+            "  (b) or use the bundled local driver: set PY16_SD_VENV "
+            "+ PY16_SD_DRIVER and download the models "
+            "(docs/art_sd_models.md)\n"
+            "  --backend fake generates deterministic placeholder art "
+            "(explicit only); --check reports what is available now."),
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--prompt", default=None,
+                   help="generation prompt (required unless --check)")
     p.add_argument("--style", choices=("sprite", "hero", "icon"),
                    default="sprite",
                    help="preset defaults (explicit flags win)")
@@ -275,12 +334,32 @@ def _cmd_art_sd(argv):
     p.add_argument("--anim", default=None, metavar="NAME",
                    help="cart animation name (default 'walk' when "
                         "frames>1 and a cart is written)")
-    p.add_argument("--backend", choices=("auto", "fake", "subprocess"),
+    p.add_argument("--backend",
+                   choices=("auto", "fake", "subprocess", "server"),
                    default="auto",
-                   help="fake = FakeBackend; subprocess = SD driver; "
-                        "auto = subprocess when venv+driver exist, "
-                        "else fail (never silently fakes)")
+                   help="fake = FakeBackend; subprocess = bundled local "
+                        "SD driver; server = SD server on your network "
+                        "(--server / PY16_SD_SERVER); auto = server when "
+                        "one is configured and reachable, else the local "
+                        "driver when venv+driver exist, else fail (never "
+                        "silently fakes)")
+    p.add_argument("--server", default=None, metavar="URL",
+                   help="SD server URL, e.g. http://host:8188 (ComfyUI "
+                        "or AUTOMATIC1111-family; default from env "
+                        "PY16_SD_SERVER)")
+    p.add_argument("--checkpoint", default=None, metavar="NAME",
+                   help="checkpoint/model name on the SD server "
+                        "(default: auto-picked from the server's list)")
+    p.add_argument("--check", action="store_true",
+                   help="report which generation paths are available "
+                        "right now (server / local driver / fake) and "
+                        "exit")
     a = p.parse_args(argv)
+
+    if a.check:
+        return _cmd_art_sd_check(a.server)
+    if not a.prompt:
+        p.error("--prompt is required unless --check")
 
     from py16 import artgen
 
@@ -310,9 +389,9 @@ def _cmd_art_sd(argv):
               "sheet/cart output", file=sys.stderr)
         return 2
 
-    if model == "fake" and a.backend == "subprocess":
+    if model == "fake" and a.backend in ("subprocess", "server"):
         print("py16 art sd: --model fake requires --backend fake "
-              "(the fake model is not in the SD driver)", file=sys.stderr)
+              "(the fake model is not an SD backend)", file=sys.stderr)
         return 2
 
     if a.anchor == "pose" and not a.driving:
@@ -320,22 +399,17 @@ def _cmd_art_sd(argv):
               "(one or more pose image paths)", file=sys.stderr)
         return 2
 
-    # ---- backend: no silent fallback to fake art ----
+    # ---- backend: three EQUAL paths, no silent fallback to fake art ----
     # (--model fake explicitly asks for fake art: auto pins fake.)
     if a.backend == "fake" or model == "fake":
         backend = artgen.FakeBackend()
     else:
-        probe = artgen.SubprocessBackend()
-        if a.backend == "subprocess" or probe.available():
-            backend = probe
-        else:
-            print(
-                "py16 art sd: no Stable Diffusion backend available - "
-                f"PY16_SD_VENV={probe.venv!r} (needs bin/python) and "
-                f"PY16_SD_DRIVER={probe.driver!r} must exist. Refusing "
-                "to fall back to fake art; pass --backend fake "
-                "explicitly if that is what you want.",
-                file=sys.stderr)
+        try:
+            backend = artgen.pick_backend(
+                kind=a.backend, server_url=a.server,
+                checkpoint=a.checkpoint)
+        except (RuntimeError, ValueError) as e:
+            print(f"py16 art sd: {e}", file=sys.stderr)
             return 1
 
     request = {
