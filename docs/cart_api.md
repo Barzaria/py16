@@ -292,19 +292,37 @@ animations.
 | `mouse_btn(idx=0)` / `mouse_btnp(idx=0)` | mouse button held / pressed |
 | `player_connected(p)`, `player_count()`, `player_name(p)`, `num_controllers()` | gamepad presence |
 
-### audio (`py16.audio`, `py16.tracker`)
+### audio (`py16.audio`, `py16.tracker`, `py16.sfx_data`)
 
 | Function | Purpose |
 |---|---|
 | `tone(pitch, duration_ms=100, wave=WAVE_SQUARE, channel=-1, ...)` | play one tone |
 | `sfx(sfx_id, channel=-1)` | play a tracker SFX patch |
-| `music(track_id, fade_ms=0)` | start/stop a music track |
+| `music(track_id, fade_ms=0)` | start/stop a music track; `fade_ms > 0` fades the music channels linearly to silence over that many ms (also `music(-1, fade_ms=…)` to fade out) |
+| `notes(text)` | **B3:** parse a note string (e.g. `"c3 e3 g3 - c4"`) into 32 note cells — letters `a-g`, optional `#`/`b`, octave `0-7`; `-`/`.`/`rest` = empty |
+| `sfx_from_notes(text, inst=0, vol=7, speed=3, **env)` | **B3:** build a full SFX patch dict from a note string (env: attack_ms/decay_ms/sustain/release_ms/pulse_width/loop_start/loop_end) |
+| `render_sfx_pcm(patch, frames=None)` | **B3:** render a patch to mono s16 @ 44100 Hz PCM bytes, no mixer (headless-safe) |
+| `sfx_write_wav(patch, path, frames=None)` | **B3:** render a patch to a standard WAV file |
+| `set_sfx_patch(patch_id, patch)` | **B3:** install a patch dict into slot 0-63 (validated) |
+| `set_music_pattern(pattern_id, pattern)` | **B3:** install a pattern dict (4 channel SFX ids + loop/stop) |
+| `set_music_track(track_id, track)` | **B3:** install a track (list of pattern ids) |
+
+**Programmatic SFX authoring (B3).** A patch is a plain dict
+(`sfx_data.make_empty_sfx()`): `speed`, `loop_start`/`loop_end`, ADSR
+(`attack_ms`/`decay_ms`/`sustain`/`release_ms`), `pulse_width`, and `notes` —
+32 cells of `(note, inst, vol, fx)`. `notes("c4 e4")` +
+`sfx_from_notes(...)` build one from a text melody; install it with
+`set_sfx_patch(id, patch)` (or embed it in the cart's `sfx` list) and play
+with `sfx(id)`. `set_music_pattern`/`set_music_track` cover the F4
+pattern/track data the same way. `sfx_write_wav` produces an audition
+artifact without any audio device.
 
 ### samples (`py16.samples`)
 
 | Function | Purpose |
 |---|---|
 | `load_sample(slot, path, base_note=None, name=None)` | load a WAV into a sample slot (needs real files) |
+| `sample_set(slot, path)` | **B3:** validated `load_sample` wrapper (slot 0-15) |
 | `play_sample(slot, note=None, channel=-1, volume=1.0)` | play a sample |
 | `clear_sample(slot)`, `set_sample_name(slot, name)`, `set_sample_base_note(slot, note)` | sample slot maintenance |
 

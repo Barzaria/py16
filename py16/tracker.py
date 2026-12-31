@@ -340,6 +340,59 @@ def sfx(sfx_id, channel=-1):
         return
     _start_sfx_on_channel(ch, sfx_id, is_music=False)
 
+
+def set_sfx_patch(patch_id, patch):
+    """Replaces SFX patch `patch_id` (0..63) with `patch` (B3 authoring API).
+
+    `patch` is a dict in make_empty_sfx() shape: 32 note cells of
+    (note, inst, vol, fx) plus speed/ADSR/pulse_width/loop fields.
+    Raises ValueError on bad id or shape. Sandboxed-cart safe.
+    """
+    if not (0 <= patch_id < sfx_data.NUM_SFX):
+        raise ValueError(f"patch_id must be 0..{sfx_data.NUM_SFX - 1}")
+    if not isinstance(patch, dict) or not isinstance(patch.get("notes"), (list, tuple)):
+        raise ValueError("patch must be a dict with a 'notes' list")
+    notes = list(patch["notes"])
+    if len(notes) != sfx_data.NOTES_PER_SFX:
+        raise ValueError(f"patch needs {sfx_data.NOTES_PER_SFX} note cells")
+    for cell in notes:
+        if not isinstance(cell, (list, tuple)) or len(cell) != 4:
+            raise ValueError("each note cell must be (note, inst, vol, fx)")
+        if not all(isinstance(v, int) for v in cell):
+            raise ValueError("note cell values must be ints")
+    state.sfx_patches[patch_id] = dict(patch, notes=notes)
+
+
+def set_music_pattern(pattern_id, pattern):
+    """Replaces music pattern `pattern_id` (0..63): a dict with
+    'channels' = 4 SFX patch ids (0..63 or sfx_data.SFX_EMPTY),
+    'loop', 'stop' (B3 authoring API). Raises ValueError on bad shape."""
+    if not (0 <= pattern_id < sfx_data.NUM_PATTERNS):
+        raise ValueError(f"pattern_id must be 0..{sfx_data.NUM_PATTERNS - 1}")
+    if not isinstance(pattern, dict) or not isinstance(pattern.get("channels"), (list, tuple)):
+        raise ValueError("pattern must be a dict with a 'channels' list")
+    channels = list(pattern["channels"])
+    if len(channels) != sfx_data.CHANNELS_PER_PAT:
+        raise ValueError(f"pattern needs {sfx_data.CHANNELS_PER_PAT} channels")
+    for cid in channels:
+        if not isinstance(cid, int) or not (0 <= cid < sfx_data.NUM_SFX or cid == sfx_data.SFX_EMPTY):
+            raise ValueError(f"channel must be an SFX patch id 0..{sfx_data.NUM_SFX - 1} or SFX_EMPTY")
+    state.music_patterns[pattern_id] = dict(pattern, channels=channels)
+
+
+def set_music_track(track_id, track):
+    """Replaces music track `track_id` (0..7): a list of pattern ids
+    (B3 authoring API). Raises ValueError on bad shape."""
+    if not (0 <= track_id < sfx_data.NUM_TRACKS):
+        raise ValueError(f"track_id must be 0..{sfx_data.NUM_TRACKS - 1}")
+    if not isinstance(track, (list, tuple)):
+        raise ValueError("track must be a list of pattern ids")
+    pids = list(track)
+    for pid in pids:
+        if not isinstance(pid, int) or not (0 <= pid < sfx_data.NUM_PATTERNS):
+            raise ValueError(f"pattern ids must be 0..{sfx_data.NUM_PATTERNS - 1}")
+    state.music_tracks[track_id] = pids
+
 def _set_music_channel_volume(vol):
     """Sets the mixer volume on the 4 music channels (0..3)."""
     for i in range(sfx_data.CHANNELS_PER_PAT):

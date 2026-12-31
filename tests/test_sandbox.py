@@ -222,7 +222,8 @@ def test_wiki_examples_whitelist_compat(engine):
 ART_PIPELINE_NAMES = ("sprite", "anim_set", "anim_frame", "anim",
                       "anim_get", "anim_del",
                       "notes", "sfx_from_notes", "render_sfx_pcm",
-                      "sfx_write_wav", "sample_set")
+                      "sfx_write_wav", "sample_set",
+                      "set_sfx_patch", "set_music_pattern", "set_music_track")
 
 
 def test_art_pipeline_names_in_sandbox_surface(engine):
@@ -243,6 +244,10 @@ def test_art_pipeline_carts_execute(engine):
             sprite(0, ("12", "34"))
             anim_set("w", [0], fps=4)
             cells = notes("c4 e4 g4")
+            set_sfx_patch(1, sfx_from_notes("c4 e4 g4", inst=1))
+            set_music_pattern(0, {"channels": [1, 255, 255, 255],
+                                  "loop": True, "stop": False})
+            set_music_track(0, [0])
         def update():
             pass
         def draw():

@@ -433,3 +433,46 @@ def test_music_fade_argument_accepted(mixer_ok):
     tracker.music(0, fade_ms=250)     # must be accepted without error
     tracker.music(-1)
     assert state.music_playing is None
+
+
+# ---------------------------------------------------------------- set_* mutators (B3)
+
+def test_set_sfx_patch_installs_and_plays():
+    patch = sfx_from_notes("c4 e4 g4", inst=1, vol=6, speed=2)
+    tracker.set_sfx_patch(3, patch)
+    assert state.sfx_patches[3]["notes"] == patch["notes"]
+    assert state.sfx_patches[3]["speed"] == 2
+    tracker.set_sfx_patch(3, sfx_data.make_empty_sfx())   # idempotent replace
+
+
+def test_set_sfx_patch_validates():
+    patch = sfx_from_notes("c4", inst=0)
+    with pytest.raises(ValueError, match="patch_id"):
+        tracker.set_sfx_patch(64, patch)
+    with pytest.raises(ValueError, match="notes"):
+        tracker.set_sfx_patch(0, {"speed": 3})
+    short = dict(patch, notes=patch["notes"][:4])
+    with pytest.raises(ValueError, match="32"):
+        tracker.set_sfx_patch(0, short)
+    badcell = dict(patch, notes=[(1, 2, 3)] + patch["notes"][1:])
+    with pytest.raises(ValueError, match="cell"):
+        tracker.set_sfx_patch(0, badcell)
+
+
+def test_set_music_pattern_and_track():
+    tracker.set_sfx_patch(2, sfx_from_notes("c3", inst=0))
+    tracker.set_music_pattern(1, {"channels": [2, 255, 255, 255],
+                                  "loop": True, "stop": False})
+    assert state.music_patterns[1]["channels"][0] == 2
+    tracker.set_music_track(4, [1, 1])
+    assert state.music_tracks[4] == [1, 1]
+    with pytest.raises(ValueError, match="pattern_id"):
+        tracker.set_music_pattern(64, {"channels": [0, 255, 255, 255]})
+    with pytest.raises(ValueError, match="channels"):
+        tracker.set_music_pattern(0, {"channels": [0]})
+    with pytest.raises(ValueError, match="channel must be"):
+        tracker.set_music_pattern(0, {"channels": [99, 255, 255, 255]})
+    with pytest.raises(ValueError, match="track_id"):
+        tracker.set_music_track(8, [])
+    with pytest.raises(ValueError, match="pattern ids"):
+        tracker.set_music_track(0, [99])

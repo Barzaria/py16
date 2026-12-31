@@ -319,8 +319,23 @@ py16.tone(pitch_hz, duration_ms, wave, channel=-1,
           sustain=1.0, release_ms=0)
 # wave = py16.WAVE_SQUARE | py16.WAVE_TRIANGLE | py16.WAVE_SAW | py16.WAVE_NOISE
 
+# Programmatic SFX authoring (no SFX editor needed):
+patch = py16.sfx_from_notes("c3 e3 g3 - c4", inst=0, vol=7, speed=3,
+                           attack_ms=5, decay_ms=40, sustain=0.5)
+# notes("c4 e4 g4") -> 32 note cells (a-g, #/b, octave 0-7, '-' = empty);
+# patch is a plain dict: speed, loop_start/loop_end, ADSR, pulse_width,
+# notes = 32 x (note, inst 0-23, vol 0-7, fx). Install it in a patch slot:
+py16.set_sfx_patch(3, patch)             # then py16.sfx(3) plays it
+# Music patterns/tracks the same way (F4 data, no editor needed):
+py16.set_music_pattern(0, {"channels": [3, 255, 255, 255], "loop": True, "stop": False})
+py16.set_music_track(0, [0])             # then py16.music(0)
+# Audition/export without audio hardware (WAV, 44100 mono):
+py16.sfx_write_wav(patch, "preview.wav")
+py16.render_sfx_pcm(patch)               # raw s16 bytes, same render
+
 # Sample playback (16 sample slots, .ogg or .wav files, max 256 KB each):
 py16.load_sample(slot, "kick.ogg", base_note=24, name="KICK")  # load into slot
+py16.sample_set(slot, "kick.ogg")        # same, validated wrapper
 py16.play_sample(slot, note=24)            # play at given pitch (note=None = base pitch)
 py16.set_sample_base_note(slot, 30)        # change pitch reference
 # Samples are also usable as instruments 8..23 in SFX patches and music tracks.
