@@ -1150,13 +1150,13 @@ def art_generate(prompt, style="sprite", frames=1, seed=0, out_dir=None,
 
     `style` is "sprite" (16x16 psd16 props), "hero" (64x64 sdxl) or
     "icon" (psd16, 32x32 .p16img); `frames` 1..32 renders a
-    reproducible batch (frame i derives from seed+i); `seed` is any
-    integer. `backend` is "fake" (deterministic placeholder art for
+    reproducible batch (frame i derives from seed+i); `seed` is a
+    non-negative integer (the diffusion driver rejects negatives). `backend` is "fake" (deterministic placeholder art for
     CI/smoke), "subprocess" (scripts/art_sd_driver.py in the
     PY16_SD_VENV venv) or "auto" (subprocess when available, else a
     loud error naming PY16_SD_VENV/PY16_SD_DRIVER - never a silent
     fallback to fake art). Artifacts land in a deterministic
-    art_<8-hex> subdirectory of `out_dir` (default ~/.py16/art/; the
+    art_<16-hex> subdirectory of `out_dir` (default ~/.py16/art/; the
     sha256 covers prompt|style|frames|seed, re-runs overwrite):
     frame_%02d.png candidates (0-based), sheet.png (256x256, cels
     row-major from slot 0) and, for style "icon", icon.p16img.
@@ -1177,6 +1177,9 @@ def art_generate(prompt, style="sprite", frames=1, seed=0, out_dir=None,
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise McpError(f"art_generate: seed must be an integer, got "
                        f"{type(seed).__name__}", INVALID_PARAMS)
+    if seed < 0:
+        raise McpError(f"art_generate: seed must be >= 0, got {seed}",
+                       INVALID_PARAMS)
     if out_dir is not None and (not isinstance(out_dir, str)
                                 or not out_dir.strip()):
         raise McpError("art_generate: out_dir must be a non-empty string "
@@ -1210,7 +1213,7 @@ def art_generate(prompt, style="sprite", frames=1, seed=0, out_dir=None,
             if out_dir is not None
             else os.path.abspath(os.path.expanduser("~/.py16/art")))
     tag = hashlib.sha256(
-        f"{prompt}|{style}|{frames}|{seed}".encode("utf-8")).hexdigest()[:8]
+        f"{prompt}|{style}|{frames}|{seed}".encode("utf-8")).hexdigest()[:16]
     sub = os.path.join(root, f"art_{tag}")
     try:
         os.makedirs(sub, exist_ok=True)
@@ -1222,6 +1225,10 @@ def art_generate(prompt, style="sprite", frames=1, seed=0, out_dir=None,
         raise
     except Exception as e:
         raise McpError(f"art_generate: generation failed: {e}")
+    if len(cand) != frames:
+        raise McpError(f"art_generate: generation failed: backend "
+                       f"returned {len(cand)} frames, expected {frames}")
+    measured = cand[0].size[0] if cand else size
     frame_paths = []
     sheet_path = os.path.join(sub, "sheet.png")
     icon_path = None
@@ -1238,7 +1245,7 @@ def art_generate(prompt, style="sprite", frames=1, seed=0, out_dir=None,
         raise
     except Exception as e:
         raise McpError(f"art_generate: cannot write {sub!r}: {e}")
-    return {"ok": True, "model": model, "size": size,
+    return {"ok": True, "model": model, "size": measured,
             "frames": frame_paths, "sheet": sheet_path,
             "p16img": icon_path}
 

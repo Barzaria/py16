@@ -759,7 +759,7 @@ def test_agent_tool_anim_set(mcp_session):
 def test_agent_tool_art_generate(tmp_path, mcp_session):
     """art_generate (backend 'fake', style 'sprite', frames 2): the
     pinned result shape with absolute paths; frame PNGs + 256x256
-    sheet.png land in a deterministic art_<8-hex> dir (created on
+    sheet.png land in a deterministic art_<16-hex> dir (created on
     demand); re-invoking the same request returns the SAME paths and
     overwrites the files in place (no duplicates). style 'icon' adds
     icon.p16img with the '# P16IMG 32x32' header. Needs no booted
@@ -788,7 +788,7 @@ def test_agent_tool_art_generate(tmp_path, mcp_session):
     assert (img.get_width(), img.get_height()) == (256, 256)
     sub = os.path.dirname(res["sheet"])
     name = os.path.basename(sub)
-    assert name.startswith("art_") and len(name) == 12
+    assert name.startswith("art_") and len(name) == 20
     assert all(c in "0123456789abcdef" for c in name[4:])
 
     # deterministic dir: re-invoking the request returns the SAME
@@ -836,6 +836,8 @@ def test_agent_tool_art_generate_validation(tmp_path, mcp_session):
     # type errors share the same code
     err = bad(seed="x")
     assert err["code"] == -32602
+    err = bad(seed=-1)                      # driver contract: seed >= 0
+    assert err["code"] == -32602 and "seed" in err["message"]
     err = bad(frames=True)                      # bool is not an int here
     assert err["code"] == -32602
     err = bad(out_dir=42)

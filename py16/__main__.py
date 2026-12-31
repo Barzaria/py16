@@ -283,8 +283,11 @@ def _cmd_art_sd(argv):
     out_format = (a.out_format or style.get("out_format")
                   or ("p16img" if a.style == "icon" else "sheet"))
 
-    if a.frames < 1:
-        print("py16 art sd: --frames must be >= 1", file=sys.stderr)
+    if a.frames < 1 or a.frames > 32:
+        print("py16 art sd: --frames must be 1..32", file=sys.stderr)
+        return 2
+    if a.seed < 0:
+        print("py16 art sd: --seed must be >= 0", file=sys.stderr)
         return 2
     if a.steps < 1:
         print("py16 art sd: --steps must be >= 1", file=sys.stderr)
@@ -300,8 +303,14 @@ def _cmd_art_sd(argv):
               "sheet/cart output", file=sys.stderr)
         return 2
 
+    if model == "fake" and a.backend == "subprocess":
+        print("py16 art sd: --model fake requires --backend fake "
+              "(the fake model is not in the SD driver)", file=sys.stderr)
+        return 2
+
     # ---- backend: no silent fallback to fake art ----
-    if a.backend == "fake":
+    # (--model fake explicitly asks for fake art: auto pins fake.)
+    if a.backend == "fake" or model == "fake":
         backend = artgen.FakeBackend()
     else:
         probe = artgen.SubprocessBackend()

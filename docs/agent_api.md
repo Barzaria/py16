@@ -77,7 +77,7 @@ JSON-RPC `error` objects `{code, message}`.
 | `music_set` | `kind`: `"pattern"`\|`"track"`, `id`: int, `data`: object \| [int] | `{ok}` | `-32602` bad kind / id / shape |
 | `sfx_render_preview` | `patch_id`: int (0..63), `path`: str | `{ok, path}` (WAV, 44100/mono/16) | `-32000` not writable; `-32602` bad id / path |
 | `sample_set` | `slot`: int (0..15), `path`: str | `{ok, slot, path, name, format, base_note}` | `-32000` file missing; `-32602` bad slot / too large / unsupported format |
-| `art_generate` | `prompt`: str, `style`: `"sprite"`\|`"hero"`\|`"icon"` = `"sprite"`, `frames`: int = 1 (1..32), `seed`: int = 0, `out_dir`: str?, `backend`: `"auto"`\|`"fake"`\|`"subprocess"` = `"auto"` | `{ok, model, size, frames: [path], sheet: path, p16img: path\|null}` | `-32602` bad prompt/style/frames/seed/out_dir/backend; `-32000` SD backend unavailable (names `PY16_SD_VENV`/`PY16_SD_DRIVER`) / generation failed / not writable |
+| `art_generate` | `prompt`: str, `style`: `"sprite"`\|`"hero"`\|`"icon"` = `"sprite"`, `frames`: int = 1 (1..32), `seed`: int = 0 (≥ 0), `out_dir`: str?, `backend`: `"auto"`\|`"fake"`\|`"subprocess"` = `"auto"` | `{ok, model, size, frames: [path], sheet: path, p16img: path\|null}` | `-32602` bad prompt/style/frames/seed/out_dir/backend; `-32000` SD backend unavailable (names `PY16_SD_VENV`/`PY16_SD_DRIVER`) / generation failed / not writable |
 
 MCP protocol methods: `initialize`, `tools/list`, `tools/call`
 (dispatches to the twenty tools above), `notifications/*` (accepted,
@@ -207,18 +207,22 @@ the art pipeline (`py16.artgen`): raw generation via the diffusion
 subprocess (`scripts/art_sd_driver.py` inside the `PY16_SD_VENV` venv),
 then the deterministic post-process in fixed order — background removal
 → grid snap → palette quantization — so output lands palette-exact on
-the py16 table. Styles: `sprite` (16×16 props, `pixel-sprite-diffusion`,
+the py16 table (background removal floods border-connected pixels
+within RGB distance 32 of the corner color — sprite pixels matching
+the background can be eaten at the seam; the CLI's `--keep-bg` skips
+the stage). Styles: `sprite` (16×16 props, `pixel-sprite-diffusion`,
 MIT), `hero` (64×64 characters, SDXL + pixel-art-xl LoRA), `icon`
 (32×32 `.p16img` icons). `frames` > 1 generates a reproducible batch
-(frame *i* uses `seed+i`); the returned `frames` paths are the raw
-candidates and `sheet` is the 256×256 sheet PNG ready for
+(frame *i* uses `seed+i`); the returned `frames` paths are the
+post-processed candidates (bg-removed, grid-snapped, quantized — not
+raw backend output) and `sheet` is the 256×256 sheet PNG ready for
 `sheet_import_png` (cels laid row-major from slot 0). `backend: "fake"`
 returns deterministic placeholder art (CI/smoke; no GPU). `backend:
 "subprocess"` forces the real diffusion backend. `backend: "auto"`
 fails loudly with the missing-venv message when no diffusion
 backend is present — never a silent fallback: agents must know when
 they got no real art. Artifacts land in `~/.py16/art/` (or `out_dir`)
-in a deterministic per-request subdirectory (`art_<8-hex>`; re-runs
+in a deterministic per-request subdirectory (`art_<16-hex>`; re-runs
 overwrite): `frame_%02d.png` candidates, `sheet.png` (cels row-major
 from slot 0 — feed to `sheet_import_png`), and `icon.p16img` for
 style `icon`. Models/licenses: `docs/art_sd_models.md`.

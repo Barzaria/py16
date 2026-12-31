@@ -108,22 +108,26 @@ def _live_palette():
     return [tuple(c[:3]) for c in _effective_palette()]
 
 
-def _nearest_index(rgb, pal):
+def _nearest_index(rgb, pal, skip=None):
     """Nearest palette index for one RGB triple (squared Euclidean
-    distance; strict '<' so ties keep the LOWEST index)."""
+    distance; strict '<' so ties keep the LOWEST index). ``skip`` is
+    one palette index never returned (e.g. .p16img's transparent 7)."""
     r, g, b = rgb
     best, bd = 0, None
     for i, (pr, pg, pb) in enumerate(pal):
+        if i == skip:
+            continue
         d = (r - pr) * (r - pr) + (g - pg) * (g - pg) + (b - pb) * (b - pb)
         if bd is None or d < bd:
             best, bd = i, d
     return best
 
 
-def _pixel_indices(img_rgba, pal, transparent_index=0):
+def _pixel_indices(img_rgba, pal, transparent_index=0, opaque_skip=None):
     """Flat row-major palette indices for a palette-snapped RGBA image;
     alpha 0 -> ``transparent_index`` (0 everywhere except .p16img,
-    whose format defines 7 = transparent)."""
+    whose format defines 7 = transparent). ``opaque_skip`` keeps
+    opaque pixels off that same sentinel index."""
     cache = {}
     out = []
     for r, g, b, a in _pixels(img_rgba):
@@ -133,7 +137,7 @@ def _pixel_indices(img_rgba, pal, transparent_index=0):
         key = (r, g, b)
         idx = cache.get(key)
         if idx is None:
-            idx = _nearest_index(key, pal)
+            idx = _nearest_index(key, pal, skip=opaque_skip)
             cache[key] = idx
         out.append(idx)
     return out
@@ -148,9 +152,11 @@ class FakeBackend:
     Same request -> byte-identical RGB pixels: everything derives from
     sha256(prompt|seed|frame_index|widthxheight). Output is a flat
     background plus a few flat-color regions so the post-process chain
-    (bg flood, grid detection, quantize) sees realistic input. The
-    first region starts at x=y=1 so no accidental integer-upscale grid
-    survives grid_snap().
+    (bg flood, grid detection, quantize) sees realistic input. After
+    the regions, one guard pixel is stamped at (1,1) with a color far
+    from both its aligned-run neighbours, so no s>=2 grid ever survives
+    grid_snap() and fake frames always keep the requested size. Frames
+    follow the driver's seed scheme: frame i derives from seed+i.
     """
 
     COLORS = (
@@ -168,7 +174,7 @@ class FakeBackend:
         frames = []
         for i in range(n):
             digest = hashlib.sha256(
-                f"{prompt}|{seed}|{i}|{w}x{h}".encode("utf-8")).digest()
+                f"{prompt}|{seed + i}|{w}x{h}".encode("utf-8")).digest()
             rng = random.Random(int.from_bytes(digest[:8], "big"))
             bg = self.COLORS[digest[8] % len(self.COLORS)]
             colors = [c for c in self.COLORS if c != bg]
@@ -177,8 +183,6 @@ class FakeBackend:
             for r in range(rng.randint(2, 5)):
                 col = colors[rng.randrange(len(colors))]
                 if r == 0:
-                    # odd origin: every s>=2 aligned run spans a color
-                    # edge -> grid_snap can never "recover" a grid here
                     x, y = 1, 1
                 else:
                     x = rng.randrange(0, max(1, w - 1))
@@ -188,11 +192,26 @@ class FakeBackend:
                 for yy in range(min(y, h - 1), min(h, y + rh)):
                     for xx in range(min(x, w - 1), min(w, x + rw)):
                         px[xx, yy] = col
+            # Guard pixel AFTER all regions (later regions may have
+            # overwritten the odd-origin one): stamp (1,1) with whichever
+            # of three well-separated colors is > tolerance from both
+            # px[0,1] and px[1,0] (max-channel distance, so it breaks the
+            # run under either distance reading), killing every s>=2
+            # aligned run so grid_snap can never "recover" a grid.
+            if w > 1 and h > 1:
+                n0, n1 = px[0, 1], px[1, 0]
+                for cand in ((30, 30, 30), (245, 245, 245), (230, 60, 60)):
+                    d0 = max(abs(cand[j] - n0[j]) for j in range(3))
+                    d1 = max(abs(cand[j] - n1[j]) for j in range(3))
+                    if d0 > 8 and d1 > 8:
+                        px[1, 1] = cand
+                        break
             frames.append(img)
         return frames
 
 
 DEFAULT_SD_VENV = "/mnt/1TBInstalledDrive/ComfyUI/.venv"
+DRIVER_TIMEOUT_S = 600     # generous: sdxl runs take minutes
 
 
 def _default_driver():
@@ -275,7 +294,13 @@ class SubprocessBackend:
             cmd = [self.python_bin(), str(self.driver),
                    "--request", str(req_path), "--outdir", str(outdir)]
             try:
-                proc = subprocess.run(cmd, capture_output=True, text=True)
+                proc = subprocess.run(cmd, capture_output=True, text=True,
+                                      timeout=DRIVER_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                raise RuntimeError(
+                    f"driver timed out after {DRIVER_TIMEOUT_S}s "
+                    f"({self.driver}); raise artgen.DRIVER_TIMEOUT_S "
+                    f"if long sdxl runs are expected")
             except OSError as e:
                 raise RuntimeError(
                     f"py16.artgen: cannot run driver {self.driver} "
@@ -557,15 +582,17 @@ def write_p16img(frame, out):
     '# P16IMG 32x32', then 32 rows of 32 uppercase hex chars, one
     digit per pixel = PALETTE[0:16] index. Transparency rule of the
     format: index 7 (white) IS transparent, so alpha-0 pixels are
-    written as '7'. Downscale to 32x32 nearest, quantize to the
-    effective palette's first 16 entries."""
+    written as '7' and opaque pixels are quantized against the other
+    15 entries only (an opaque near-white pixel must not land on the
+    sentinel and silently vanish in py16OS). Downscale to 32x32
+    nearest, quantize to the effective palette's first 16 entries."""
     _require_pil()
     pal = _live_palette()[:16]
     img = frame.convert("RGBA")
     if img.size != (32, 32):
         img = img.resize((32, 32), _NEAREST)
     img = quantize(img, palette=pal)
-    idxs = _pixel_indices(img, pal, transparent_index=7)
+    idxs = _pixel_indices(img, pal, transparent_index=7, opaque_skip=7)
     lines = [P16IMG_HEADER]
     for y in range(32):
         row = idxs[y * 32:(y + 1) * 32]
@@ -577,7 +604,6 @@ def write_p16img(frame, out):
 P16CANVAS_HEADER = "# P16CANVAS 256x224 v2"
 CANVAS_W, CANVAS_H = 256, 224
 
-
 def write_p16canvas(img, out):
     """One 256x224 .p16canvas v2 (see
     ai_cheatsheets/p16canvas_cheatsheet.md): header
@@ -586,7 +612,10 @@ def write_p16canvas(img, out):
     is fitted at native pixel scale (center-crop when a dimension
     exceeds the canvas, centered transparent pad when smaller - no
     rescaling) and quantized to the effective palette; transparent
-    pixels -> index 0 (the canvas' empty slot)."""
+    pixels -> index 0 (the canvas' empty slot). Deliberate divergence
+    from the cheatsheet's 'resize/crop to exactly 256x224' guidance:
+    pixel art is never rescaled at this seam - crop/pad keeps native
+    pixels and the 2x2-block look intact."""
     _require_pil()
     pal = _live_palette()
     rgba = img.convert("RGBA")
@@ -633,10 +662,10 @@ def write_cart(frames, out_path, anim_name=None, fps=8, sprite_start=0,
                         for _ in range(3)]
     state.sprite_flags = [0] * 1024
     state.cart_code = code or ""
-    if not hasattr(state, "cart_code_file"):
-        state.cart_code_file = None
-    if not hasattr(state, "cart_meta"):
-        state.cart_meta = {}
+    # Unconditional reset: a previously loaded cart's meta/code_file
+    # must never leak into this data-first cart.
+    state.cart_code_file = None
+    state.cart_meta = {}
     tracker.init_tracker_state()
     samples.init_state()
     anims.init_state()

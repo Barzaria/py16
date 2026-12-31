@@ -552,3 +552,102 @@ def test_cli_art_sd_auto_backend_fails_without_env(monkeypatch, capsys,
     err = capsys.readouterr().err
     assert "PY16_SD_VENV" in err and "PY16_SD_DRIVER" in err
     assert not out.exists()
+
+
+# ------------------------------------------- phase3 review fixes (F1-F5)
+
+def test_fake_frames_keep_requested_size(engine):
+    """Review F1: later random regions could overwrite the odd-origin
+    guard and let grid_snap collapse 16x16 fakes to 8x8 (counterexample
+    seed 254). The post-region guard pixel must keep every fake frame
+    at the requested size."""
+    for seed in [254] + list(range(0, 300)):
+        req = {"model": "fake", "prompt": "p", "negative": "",
+               "width": 16, "height": 16, "frames": 1, "seed": seed,
+               "steps": 32, "cfg": 1.5, "anchor": "none"}
+        out = artgen.generate(req, backend=artgen.FakeBackend())
+        assert out[0].size == (16, 16), f"seed {seed} collapsed to {out[0].size}"
+
+
+def test_fake_backend_seed_scheme_matches_driver(engine):
+    """Review F3: frame i derives from seed+i for BOTH backends
+    (the driver scheme is frame i = seed+i; the fake hash must use
+    seed+i too, not (seed, i))."""
+    base = {"model": "fake", "prompt": "p", "negative": "",
+            "width": 16, "height": 16, "steps": 32, "cfg": 1.5,
+            "anchor": "none"}
+    be = artgen.FakeBackend()
+    batch = be.render(dict(base, seed=0, frames=2))
+    single = be.render(dict(base, seed=1, frames=1))
+    assert batch[1].tobytes() == single[0].tobytes()
+    assert batch[0].tobytes() == be.render(dict(base, seed=0, frames=1))[0].tobytes()
+
+
+def test_write_p16img_opaque_white_is_not_transparent(engine, tmp_path):
+    """Review F4: index 7 is the transparency sentinel, so opaque
+    near-white must quantize to a non-7 entry (was: an opaque
+    (245,245,245) frame wrote an all-'7' matrix = blank icon)."""
+    img = Image.new("RGBA", (32, 32), (245, 245, 245, 255))
+    out = tmp_path / "w.p16img"
+    artgen.write_p16img(img, out)
+    rows = out.read_text().splitlines()[1:]
+    assert len(rows) == 32
+    cells = set("".join(rows))
+    assert cells and cells != {"7"}, "opaque near-white became fully transparent"
+    assert "7" not in cells, "opaque pixels must never land on the sentinel"
+    # alpha-0 keeps writing the sentinel
+    half = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    half.putpixel((0, 0), (30, 30, 30, 255))
+    artgen.write_p16img(half, out)
+    rows = out.read_text().splitlines()[1:]
+    assert rows[0][0] != "7"
+    assert set("".join(rows[1:])) == {"7"}
+
+
+def test_write_cart_resets_stale_meta(engine, tmp_path):
+    """Review F5: meta/code_file of a previously loaded cart must not
+    leak into a freshly generated data-first cart."""
+    from py16 import cart, state
+    state.cart_meta = {"stale": True}
+    state.cart_code_file = "/tmp/stale.p16"
+    out = tmp_path / "fresh.p16"
+    frames = artgen.FakeBackend().render(_req(frames=2))
+    artgen.write_cart(frames, str(out), anim_name="walk", fps=8)
+    assert state.cart_meta == {}
+    assert state.cart_code_file is None
+    cart.load_cart(str(out))
+    assert state.cart_meta in ({}, None) or state.cart_meta == {}
+    assert not state.cart_meta.get("stale"), "stale meta leaked into the cart"
+
+
+def test_subprocess_backend_timeout(engine, tmp_path, monkeypatch):
+    """Review NICE 8: a wedged driver must not hang the MCP loop."""
+    import subprocess as sp
+    script = tmp_path / "sleepy_driver.py"
+    script.write_text("import time, sys\ntime.sleep(10)\n")
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    sp.run(["ln", "-sf", sys.executable, str(venv / "bin" / "python")])
+    monkeypatch.setattr(artgen, "DRIVER_TIMEOUT_S", 0.5)
+    be = artgen.SubprocessBackend(sd_venv=str(venv), driver=str(script))
+    req = {"model": "psd16", "prompt": "p", "negative": "",
+           "width": 16, "height": 16, "frames": 1, "seed": 0,
+           "steps": 8, "cfg": 1.5, "anchor": "none"}
+    with pytest.raises(RuntimeError, match="timed out"):
+        be.render(req)
+
+
+def test_cli_art_sd_rejects_bad_seed_and_frames(capsys, tmp_path):
+    """Review F2/NICE 9: --seed must be >= 0, --frames 1..32,
+    and --model fake refuses --backend subprocess clearly."""
+    from py16.__main__ import _cmd_art_sd
+    assert _cmd_art_sd(["--prompt", "p", "--seed", "-1",
+                        "--out", str(tmp_path / "o.png")]) == 2
+    assert "--seed must be >= 0" in capsys.readouterr().err
+    assert _cmd_art_sd(["--prompt", "p", "--frames", "33",
+                        "--out", str(tmp_path / "o.png")]) == 2
+    assert "--frames must be 1..32" in capsys.readouterr().err
+    assert _cmd_art_sd(["--prompt", "p", "--model", "fake",
+                        "--backend", "subprocess",
+                        "--out", str(tmp_path / "o.png")]) == 2
+    assert "--model fake requires --backend fake" in capsys.readouterr().err
