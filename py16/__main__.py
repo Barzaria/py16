@@ -249,9 +249,16 @@ def _cmd_art_sd(argv):
                    help="CFG scale (default 1.5)")
     p.add_argument("--negative", default="",
                    help="negative prompt (default '')")
-    p.add_argument("--anchor", choices=("none", "img2img"),
+    p.add_argument("--anchor", choices=("none", "img2img", "pose"),
                    default="none",
-                   help="anchoring mode (default none)")
+                   help="anchoring mode: none = independent frames, "
+                        "img2img = identity anchor (sdxl), pose = "
+                        "driving-image pose anchor (requires --driving; "
+                        "default none)")
+    p.add_argument("--driving", nargs="+", default=None, metavar="PATH",
+                   help="driving pose image(s) for --anchor pose: frame "
+                        "i is posed by driving[min(i, len-1)] (ignored "
+                        "unless --anchor pose)")
     p.add_argument("--keep-bg", action="store_true",
                    help="skip background removal (keep opaque RGB)")
     p.add_argument("--out", default="out.png", metavar="PATH",
@@ -308,6 +315,11 @@ def _cmd_art_sd(argv):
               "(the fake model is not in the SD driver)", file=sys.stderr)
         return 2
 
+    if a.anchor == "pose" and not a.driving:
+        print("py16 art sd: --anchor pose requires --driving "
+              "(one or more pose image paths)", file=sys.stderr)
+        return 2
+
     # ---- backend: no silent fallback to fake art ----
     # (--model fake explicitly asks for fake art: auto pins fake.)
     if a.backend == "fake" or model == "fake":
@@ -332,6 +344,8 @@ def _cmd_art_sd(argv):
         "seed": a.seed, "steps": a.steps, "cfg": a.cfg,
         "anchor": a.anchor,
     }
+    if a.driving:            # optional key: only when provided (non-empty)
+        request["driving"] = list(a.driving)
 
     write_cart = (out_format == "cart") or (a.cart_out is not None)
     anim = a.anim if a.anim else ("walk" if write_cart and a.frames > 1

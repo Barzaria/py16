@@ -71,6 +71,18 @@ def test_fake_backend_respects_size_and_frames():
 # ----------------------------------------------------------------------
 # grid_snap: exact native-grid recovery from a synthetic 4x upscale
 # ----------------------------------------------------------------------
+def test_fake_backend_ignores_driving_and_pose_anchor():
+    """Pinned 'ignored' rule: FakeBackend output is byte-identical
+    with and without 'driving' / anchor 'pose'."""
+    base = _req(prompt="red potion", seed=7, width=16, height=16, frames=2)
+    posed = dict(base, anchor="pose", driving=["a.png", "b.png"])
+    plain = artgen.FakeBackend().render(base)
+    driven = artgen.FakeBackend().render(posed)
+    assert len(plain) == len(driven) == 2
+    for a, b in zip(plain, driven):
+        assert a.tobytes() == b.tobytes()
+
+
 def test_grid_snap_recovers_4x_upscale_pixel_exact():
     colors = [(0, 0, 0), (255, 0, 0), (0, 255, 0), (0, 0, 255)]
     native = Image.new("RGB", (8, 8))
@@ -454,6 +466,46 @@ def test_subprocess_backend_request_json_exact(tmp_path):
                          "frames", "seed", "steps", "cfg", "anchor"}
 
 
+def test_subprocess_backend_request_json_driving_resolved_when_given(
+        tmp_path, monkeypatch):
+    """'driving' lands in the request JSON exactly when non-empty,
+    as absolute strings (relative paths resolved against the cwd at
+    call time); the caller's request is left untouched."""
+    seen_holder = tmp_path / "seen.json"
+    code = _DRIVER_OK.replace(
+        'json.dump(req, f)',
+        'json.dump(req, open(%r, "w"))' % str(seen_holder))
+    driver = _write_driver(tmp_path, code)
+    backend = artgen.SubprocessBackend(sd_venv=_VENV_ROOT, driver=driver)
+    abs_pose = str(tmp_path / "pose_abs.png")
+    monkeypatch.chdir(tmp_path)
+    req = _req(model="psd16", anchor="pose",
+               driving=["pose_rel.png", abs_pose])
+    backend.render(req)
+    seen = json.loads(seen_holder.read_text())
+    assert seen["driving"] == [str(tmp_path / "pose_rel.png"), abs_pose]
+    assert set(seen) == {"model", "prompt", "negative", "width", "height",
+                         "frames", "seed", "steps", "cfg", "anchor",
+                         "driving"}
+    assert req["driving"] == ["pose_rel.png", abs_pose]  # not mutated
+
+
+def test_subprocess_backend_request_json_omits_driving_when_empty(tmp_path):
+    """Empty 'driving' is omitted: the request keeps the pinned 10-key
+    shape (same as absent)."""
+    seen_holder = tmp_path / "seen.json"
+    code = _DRIVER_OK.replace(
+        'json.dump(req, f)',
+        'json.dump(req, open(%r, "w"))' % str(seen_holder))
+    driver = _write_driver(tmp_path, code)
+    backend = artgen.SubprocessBackend(sd_venv=_VENV_ROOT, driver=driver)
+    req = _req(anchor="pose", driving=[])
+    backend.render(req)
+    seen = json.loads(seen_holder.read_text())
+    assert "driving" not in seen
+    assert seen == {k: v for k, v in req.items() if k != "driving"}
+
+
 def test_subprocess_backend_nonzero_exit_carries_stderr_tail(tmp_path):
     driver = _write_driver(tmp_path, _DRIVER_FAIL)
     backend = artgen.SubprocessBackend(sd_venv=_VENV_ROOT, driver=driver)
@@ -651,3 +703,82 @@ def test_cli_art_sd_rejects_bad_seed_and_frames(capsys, tmp_path):
                         "--backend", "subprocess",
                         "--out", str(tmp_path / "o.png")]) == 2
     assert "--model fake requires --backend fake" in capsys.readouterr().err
+
+
+# ------------------------------------------- pose anchor / --driving
+
+def _capture_requests(monkeypatch):
+    """Patch artgen.FakeBackend with a request recorder; returns the
+    dict the recorded request lands in."""
+    captured = {}
+
+    class _Recorder(artgen.FakeBackend):
+        def render(self, request):
+            captured["request"] = dict(request)
+            return super().render(request)
+
+    monkeypatch.setattr(artgen, "FakeBackend", _Recorder)
+    return captured
+
+
+def test_cli_anchor_pose_requires_driving(capsys, tmp_path):
+    """--anchor pose without --driving is a usage error (exit 2) whose
+    message names --driving."""
+    from py16.__main__ import _cmd_art_sd
+    out = tmp_path / "o.png"
+    rc = _cmd_art_sd(["--prompt", "p", "--anchor", "pose",
+                      "--backend", "fake", "--out", str(out)])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "--driving" in err
+    assert not out.exists()
+
+
+def test_cli_pose_with_driving_builds_request(monkeypatch, capsys, tmp_path):
+    """--anchor pose --driving f1 f2 hands both paths into the
+    request the CLI builds."""
+    from py16.__main__ import _cmd_art_sd
+    captured = _capture_requests(monkeypatch)
+    d1, d2 = tmp_path / "pose1.png", tmp_path / "pose2.png"
+    d1.touch()
+    d2.touch()
+    out = tmp_path / "o.png"
+    rc = _cmd_art_sd(["--prompt", "p", "--anchor", "pose",
+                      "--driving", str(d1), str(d2),
+                      "--backend", "fake", "--out", str(out)])
+    assert rc == 0
+    assert captured["request"]["anchor"] == "pose"
+    assert captured["request"]["driving"] == [str(d1), str(d2)]
+    summary = json.loads(capsys.readouterr().out.strip())
+    assert summary["ok"] is True and out.exists()
+
+
+def test_cli_driving_with_anchor_none_still_works(monkeypatch, capsys,
+                                                  tmp_path):
+    """--driving without --anchor pose is allowed (ignored rule): no
+    error, the key is still passed through to the backend."""
+    from py16.__main__ import _cmd_art_sd
+    captured = _capture_requests(monkeypatch)
+    d1 = tmp_path / "pose1.png"
+    d1.touch()
+    out = tmp_path / "o.png"
+    rc = _cmd_art_sd(["--prompt", "p", "--anchor", "none",
+                      "--driving", str(d1),
+                      "--backend", "fake", "--out", str(out)])
+    assert rc == 0
+    assert captured["request"]["anchor"] == "none"
+    assert captured["request"]["driving"] == [str(d1)]
+    assert out.exists()
+
+
+def test_cli_request_omits_driving_when_not_given(monkeypatch, capsys,
+                                                  tmp_path):
+    """Without --driving the CLI request carries no 'driving' key at
+    all (default 10-key shape)."""
+    from py16.__main__ import _cmd_art_sd
+    captured = _capture_requests(monkeypatch)
+    out = tmp_path / "o.png"
+    rc = _cmd_art_sd(["--prompt", "p", "--backend", "fake",
+                      "--out", str(out)])
+    assert rc == 0
+    assert "driving" not in captured["request"]

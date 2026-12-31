@@ -11,7 +11,19 @@ REQUEST CONTRACT (fixed, shared with scripts/art_sd_driver.py)::
 
     {'model': 'psd16'|'sdxl'|'fake', 'prompt': str, 'negative': str,
      'width': int, 'height': int, 'frames': int, 'seed': int,
-     'steps': int, 'cfg': float, 'anchor': 'none'|'img2img'}
+     'steps': int, 'cfg': float, 'anchor': 'none'|'img2img'|'pose',
+     'driving': [str, ...]}        # OPTIONAL - see below
+
+``driving`` is OPTIONAL and included in the request JSON ONLY when
+non-empty (the default request keeps the exact 10-key shape). It is a
+list of pose-image file paths: frame i is posed by
+driving[min(i, len - 1)]. Relative paths resolve to absolute strings
+against the cwd at call time when the driver request is built
+(SubprocessBackend). ``driving`` is IGNORED for anchor != 'pose'
+(FakeBackend ignores both 'driving' and 'pose' entirely - its
+deterministic output is unchanged). anchor='pose' REQUIRES non-empty
+driving: the DRIVER enforces that, and the CLI (`py16 art sd`) does
+too.
 
 BACKENDS - a backend's ``render(request) -> [PIL RGB frames]`` returns
 RAW frames (before post-processing):
@@ -26,7 +38,8 @@ RAW frames (before post-processing):
     RuntimeError carrying the driver's stderr tail.
   * ``FakeBackend()`` deterministic procedural sprite-like output for
     tests/CI: identical request -> byte-identical RGB frames (derived
-    from sha256 of prompt/seed/frame_index/size).
+    from sha256 of prompt/seed/frame_index/size). It ignores
+    'driving' and anchor 'pose' (deterministic output unchanged).
 
 POST-PROCESS (fixed order, never reversed - grid recovery on
 quantized colors destroys the upscale-detection and reintroduces
@@ -255,6 +268,19 @@ def _parse_driver_json(stdout):
     return last
 
 
+def _driver_request(request):
+    """The exact JSON payload the driver receives: the request verbatim
+    plus 'driving' exactly when it is non-empty. Driving paths become
+    absolute strings (relative paths resolve against the cwd at call
+    time; os.path.abspath is purely lexical - no symlink resolution).
+    Absent/empty 'driving' keeps the pinned 10-key shape untouched."""
+    payload = dict(request)
+    driving = payload.pop("driving", None) or []
+    if driving:
+        payload["driving"] = [os.path.abspath(str(p)) for p in driving]
+    return payload
+
+
 class SubprocessBackend:
     """Run the Stable Diffusion driver script in its own venv.
 
@@ -264,7 +290,9 @@ class SubprocessBackend:
     ``{'ok': true, 'frames': ['<abs png paths>']}`` or
     ``{'ok': false, 'error': '...'}``; frames are PNGs named
     frame_000.png... in outdir. Nonzero exit / bad JSON -> RuntimeError
-    carrying the driver's stderr tail.
+    carrying the driver's stderr tail. Optional 'driving' passes
+    through to the driver verbatim as absolute paths (see
+    _driver_request); omitted from the request JSON when empty/absent.
     """
 
     def __init__(self, sd_venv=None, driver=None):
@@ -290,7 +318,7 @@ class SubprocessBackend:
             outdir = tmp / "out"
             outdir.mkdir()
             req_path = tmp / "request.json"
-            req_path.write_text(json.dumps(request))
+            req_path.write_text(json.dumps(_driver_request(request)))
             cmd = [self.python_bin(), str(self.driver),
                    "--request", str(req_path), "--outdir", str(outdir)]
             try:
@@ -495,7 +523,10 @@ def generate(request, backend=None, keep_bg=False):
     """The pipeline entry: backend.render(request) then, per frame,
     the fixed chain bg-removal -> grid-snap -> quantize.
     Returns post-processed RGBA frames. backend=None -> FakeBackend
-    (deterministic; the CLI picks SubprocessBackend explicitly)."""
+    (deterministic; the CLI picks SubprocessBackend explicitly).
+    The request may carry an optional 'driving' list; it is passed
+    through to the backend untouched (FakeBackend ignores it, and it
+    is ignored for anchor != 'pose')."""
     _require_pil()
     if backend is None:
         backend = FakeBackend()
