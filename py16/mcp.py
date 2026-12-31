@@ -23,9 +23,14 @@ Two layers on one single-threaded stdio loop (newline-delimited JSON-RPC
    - ``music_set(kind, id, data)`` write a music pattern or track
    - ``sfx_render_preview(patch_id, path)`` patch -> WAV (mixer-free)
    - ``sample_set(slot, path)``   load a .ogg/.wav sample (slot 0..15)
+   - ``sprite_set(sprite_id, grid, colors=None)`` paint a cel from a grid literal
+   - ``sprite_fill(sprite_id, color_index=0)`` fill an 8x8 cel, one palette color
+   - ``sheet_import_png(path, quantize=True)`` quantize a PNG into the sheet
+   - ``sheet_export_png(path)``   write the sprite sheet as an RGB PNG
+   - ``anim_set(name, frames, fps=8, loop="loop")`` define a named animation
 
 2. **MCP protocol layer** so real MCP clients can connect over stdio:
-   ``initialize``, ``tools/list`` (the 14 methods above as tools with
+   ``initialize``, ``tools/list`` (the 19 methods above as tools with
    inputSchema), ``tools/call`` (dispatches to the same functions),
    ``notifications/initialized`` (accepted silently), ``ping``.
 
@@ -1133,6 +1138,133 @@ def sample_set(slot, path):
 
 
 # ----------------------------------------------------------------------
+# art pipeline tools (sprite literals, sheet PNG I/O, named anims)
+# ----------------------------------------------------------------------
+def _ensure_art_tables():
+    """Live sprite-sheet / anims data for the art tools. Standalone-
+    friendly like _ensure_audio_tables(): bootstrap a fresh engine if
+    nothing has run yet; a booted session's data is edited in place."""
+    _ensure_pygame()
+    from py16 import state
+    if getattr(state, "screen", None) is None:
+        _reset_engine()
+    from py16 import anims
+    anims._table()          # lazily create state.anims (never wipes)
+
+
+def sprite_set(sprite_id, grid, colors=None):
+    """Paint sprite `sprite_id`'s cel from a character-grid literal
+    (sprites.sprite): `grid` is an array of equal-length row strings or
+    one whitespace/newline-split string, one char per pixel ('.' keeps
+    the existing pixel); `colors` maps char -> palette index 0..255
+    (default: hex digits 0-9/a-f -> palette 0-15). Grids up to 64x64
+    spill across adjacent slots; the literal validates before writing.
+    Returns {"ok", "sprite_id"}."""
+    _ensure_art_tables()
+    sid = _want_int("sprite_set", "sprite_id", sprite_id, 0, 1023)
+    if not isinstance(grid, (str, list, tuple)):
+        raise McpError(f"sprite_set: grid must be a string or an array of "
+                       f"row strings, got {type(grid).__name__}",
+                       INVALID_PARAMS)
+    if colors is not None and not isinstance(colors, dict):
+        raise McpError("sprite_set: colors must be an object of char -> "
+                       "palette index", INVALID_PARAMS)
+    from py16 import sprites
+    try:
+        sid = sprites.sprite(sid, grid, colors)
+    except ValueError as e:
+        raise McpError(f"sprite_set: {e}", INVALID_PARAMS)
+    return {"ok": True, "sprite_id": sid}
+
+
+def sprite_fill(sprite_id, color_index=0):
+    """Fill sprite `sprite_id`'s 8x8 cel with palette `color_index`
+    (0..255) via sset at its sheet slot ((id%32)*8, (id//32)*8).
+    Returns {"ok", "sprite_id"}."""
+    _ensure_art_tables()
+    sid = _want_int("sprite_fill", "sprite_id", sprite_id, 0, 1023)
+    ci = _want_int("sprite_fill", "color_index", color_index, 0, 255)
+    from py16 import sprites
+    from py16.core import SPRITES_PER_ROW, SPRITE_PIX
+    sx = (sid % SPRITES_PER_ROW) * SPRITE_PIX
+    sy = (sid // SPRITES_PER_ROW) * SPRITE_PIX
+    for y in range(SPRITE_PIX):
+        for x in range(SPRITE_PIX):
+            sprites.sset(sx + x, sy + y, ci)
+    return {"ok": True, "sprite_id": sid}
+
+
+def sheet_import_png(path, quantize=True):
+    """Import a PNG into the 256x256 sprite sheet via
+    sprites.load_spritesheet, quantizing every pixel onto the effective
+    palette (factory colors + pal_rgb deltas). quantize=false is
+    refused: verbatim (unquantized) import is the domain of the
+    <cart>.sheet.png sidecar (cart_save / sheet_export_png round-trip
+    it exactly). Returns {"ok", "width", "height"} (the imported region:
+    the source clipped to the sheet). Missing file -> app error."""
+    _ensure_art_tables()
+    src = _want_path("sheet_import_png", path)
+    if not isinstance(quantize, bool):
+        raise McpError("sheet_import_png: quantize must be true or false",
+                       INVALID_PARAMS)
+    if not quantize:
+        raise McpError("sheet_import_png: quantize=false is refused - "
+                       "verbatim (unquantized) import is the domain of "
+                       "the <cart>.sheet.png sidecar (cart_save / "
+                       "sheet_export_png round-trip it exactly)",
+                       INVALID_PARAMS)
+    if not os.path.exists(src):
+        raise McpError(f"sheet_import_png: file not found: {src}")
+    import pygame
+    try:
+        img = pygame.image.load(src)     # decode first for clear errors
+    except Exception as e:
+        raise McpError(f"sheet_import_png: cannot load {src!r}: {e}")
+    from py16 import sprites
+    from py16.core import SHEET_SIZE
+    w = min(img.get_width(), SHEET_SIZE)
+    h = min(img.get_height(), SHEET_SIZE)
+    sprites.load_spritesheet(src)      # quantized onto the effective palette
+    return {"ok": True, "width": w, "height": h}
+
+
+def sheet_export_png(path):
+    """Write the current 256x256 sprite sheet as an RGB PNG at `path`
+    through the exact save_cart sidecar writer (pygame.image.save of the
+    live sheet), so exports match <cart>.sheet.png byte-identically.
+    Returns {"ok", "path"} (resolved absolute path)."""
+    _ensure_art_tables()
+    out = _want_path("sheet_export_png", path)
+    import pygame
+    from py16 import state
+    try:
+        # cart._write_sheet_sidecar's exact call (the save_cart
+        # <name>.sheet.png writer): exports match sidecars byte-identically.
+        pygame.image.save(state.sprite_sheet, out)
+    except Exception as e:
+        raise McpError(f"sheet_export_png: cannot write {out!r}: {e}")
+    return {"ok": True, "path": out}
+
+
+def anim_set(name, frames, fps=8, loop="loop"):
+    """Define (or replace) the named frame animation `name`
+    (anims.anim_set): `frames` is a non-empty list of sprite ids
+    0..1023, `fps` a number > 0 (stored as frame_ms = round(1000/fps)),
+    `loop` is "loop"/"once"/"pingpong". Read back via
+    state_get("anims"). Returns {"ok", "name"}."""
+    _ensure_art_tables()
+    if isinstance(fps, bool) or not isinstance(fps, (int, float)):
+        raise McpError(f"anim_set: fps must be a number, got "
+                       f"{type(fps).__name__}", INVALID_PARAMS)
+    from py16 import anims
+    try:
+        anims.anim_set(name, frames, fps=fps, loop=loop)
+    except ValueError as e:
+        raise McpError(f"anim_set: {e}", INVALID_PARAMS)
+    return {"ok": True, "name": name}
+
+
+# ----------------------------------------------------------------------
 # MCP protocol layer
 # ----------------------------------------------------------------------
 def _tool_specs():
@@ -1259,6 +1391,82 @@ def _tool_specs():
                             "path": {"type": "string",
                                      "description": "source .ogg/.wav file"}},
              "required": ["slot", "path"]}},
+        {"name": "sprite_set",
+         "description": "Paint a sprite cel from a character-grid literal "
+                        "(sprites.sprite): grid = array of equal-length row "
+                        "strings (or one whitespace/newline-split string), "
+                        "one char per pixel ('.' keeps the existing pixel); "
+                        "colors maps char -> palette index 0..255 (default: "
+                        "hex digits 0-9/a-f -> palette 0-15). Grids up to "
+                        "64x64 spill across adjacent slots; validates before "
+                        "writing.",
+         "inputSchema": {
+             "type": "object",
+             "properties": {
+                 "sprite_id": {"type": "integer",
+                               "minimum": 0, "maximum": 1023},
+                 "grid": {"description": "row strings: array of strings, or "
+                                         "one whitespace/newline-split string",
+                          "oneOf": [{"type": "string"},
+                                    {"type": "array",
+                                     "items": {"type": "string"}}]},
+                 "colors": {"type": "object",
+                            "description": "char -> palette index 0..255 "
+                                          "(replaces the default map)"}},
+             "required": ["sprite_id", "grid"]}},
+        {"name": "sprite_fill",
+         "description": "Fill a sprite's 8x8 cel with one palette color "
+                        "0..255 at its sheet slot ((id%32)*8, (id//32)*8) - "
+                        "the clear/clobber helper for sprite_set.",
+         "inputSchema": {
+             "type": "object",
+             "properties": {"sprite_id": {"type": "integer",
+                                          "minimum": 0, "maximum": 1023},
+                            "color_index": {"type": "integer",
+                                            "minimum": 0, "maximum": 255,
+                                            "default": 0}},
+             "required": ["sprite_id"]}},
+        {"name": "sheet_import_png",
+         "description": "Quantize a PNG onto the effective palette into the "
+                        "256x256 sprite sheet (sprites.load_spritesheet). "
+                        "quantize=false is refused: verbatim (unquantized) "
+                        "import is the domain of the <cart>.sheet.png "
+                        "sidecar (cart_save / sheet_export_png round-trip it "
+                        "exactly).",
+         "inputSchema": {
+             "type": "object",
+             "properties": {"path": {"type": "string",
+                                     "description": "source .png file"},
+                            "quantize": {"type": "boolean", "default": True}},
+             "required": ["path"]}},
+        {"name": "sheet_export_png",
+         "description": "Write the current 256x256 sprite sheet as an RGB "
+                        "PNG - byte-identical to the save_cart "
+                        "<name>.sheet.png sidecar (same writer), "
+                        "re-importable via sheet_import_png.",
+         "inputSchema": {
+             "type": "object",
+             "properties": {"path": {"type": "string",
+                                     "description": "destination .png file"}},
+             "required": ["path"]}},
+        {"name": "anim_set",
+         "description": "Define (or replace) a named frame animation: "
+                        "frames = sprite ids 0..1023, fps > 0 (stored as "
+                        "frame_ms = round(1000/fps)), loop = \"loop\" | "
+                        "\"once\" | \"pingpong\" (anims.anim_set). Read back "
+                        "via state_get(\"anims\").",
+         "inputSchema": {
+             "type": "object",
+             "properties": {"name": {"type": "string"},
+                            "frames": {"type": "array",
+                                       "items": {"type": "integer",
+                                                 "minimum": 0,
+                                                 "maximum": 1023}},
+                            "fps": {"type": "number", "default": 8},
+                            "loop": {"type": "string",
+                                     "enum": ["loop", "once", "pingpong"],
+                                     "default": "loop"}},
+             "required": ["name", "frames"]}},
     ]
 
 
@@ -1277,6 +1485,11 @@ _METHODS = {
     "music_set": music_set,
     "sfx_render_preview": sfx_render_preview,
     "sample_set": sample_set,
+    "sprite_set": sprite_set,
+    "sprite_fill": sprite_fill,
+    "sheet_import_png": sheet_import_png,
+    "sheet_export_png": sheet_export_png,
+    "anim_set": anim_set,
 }
 
 

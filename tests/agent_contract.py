@@ -7,7 +7,7 @@ LLM agent would do (this doubles as the docs/agent_api.md transcript
 generator):
 
   1.  MCP handshake: initialize + notifications/initialized + tools/list
-      (14 tools), one tools/call round-trip
+      (19 tools), one tools/call round-trip
   2.  protocol hardening: malformed line -> -32700, unknown method ->
       -32601, server stays alive
   3.  boot pong (examples/wiki/pong.py)
@@ -36,7 +36,9 @@ generator):
   8.  authoring tools chained: sfx_set (from a notes_text string) ->
       sfx_render_preview (real WAV, re-read with stdlib wave) ->
       cart_save (.p16 + sheet.png sidecar)
-  9.  state_set() poke, reset() -> frame_count 0
+  9.  art pipeline chain: sprite_set + sprite_fill + anim_set ->
+      sheet_export_png (re-read: PNG magic + 256x256 IHDR dims)
+  10. state_set() poke, reset() -> frame_count 0
 
 Prints one PASS/FAIL line per check and a summary. Exit code 0 = all
 checks passed. Runs headless anywhere; the python executable is
@@ -50,6 +52,7 @@ pytest-collectable (name it as you see: agent_contract.py).
 import base64
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -60,7 +63,8 @@ PONG = os.path.join(CLONE_ROOT, "examples", "wiki", "pong.py")
 EXPECTED_TOOLS = ("boot", "step", "screenshot", "state_get", "state_set",
                   "input_inject", "reset", "snapshot", "restore",
                   "cart_save", "sfx_set", "music_set", "sfx_render_preview",
-                  "sample_set")
+                  "sample_set", "sprite_set", "sprite_fill",
+                  "sheet_import_png", "sheet_export_png", "anim_set")
 
 
 class RpcClient:
@@ -411,6 +415,41 @@ def run_session(c, r, snapdir):
             and os.path.exists(os.path.join(snapdir,
                                             "agent_cart.sheet.png")),
             f"path={cs.get('path')}")
+
+    # ---------------- art pipeline chain: sprite_set -> sprite_fill ->
+    # anim_set -> sheet_export_png -------------------------------------
+    # Purpose-built sheet/anim verbs chained like an agent art session:
+    # paint a sprite literal, clobber a neighbour cel, install an
+    # animation and export the sheet. The exported PNG is re-read from
+    # disk (PNG magic + IHDR dims are header fields, stdlib-only).
+    grid = ["88888888", "8......8", "8......8", "8......8",
+            "8......8", "8......8", "8......8", "88888888"]
+    ss = _result(c.request("sprite_set", {"sprite_id": 20, "grid": grid}))
+    r.check("sprite_set paints a sprite literal",
+            ss == {"ok": True, "sprite_id": 20}, f"result={ss}")
+    sf = _result(c.request("sprite_fill", {"sprite_id": 21,
+                                           "color_index": 9}))
+    r.check("sprite_fill fills a cel solid",
+            sf == {"ok": True, "sprite_id": 21}, f"result={sf}")
+    an = _result(c.request("anim_set", {"name": "chain", "frames": [20, 21],
+                                        "fps": 12, "loop": "pingpong"}))
+    r.check("anim_set defines a named animation",
+            an == {"ok": True, "name": "chain"}, f"result={an}")
+    anims = _result(c.request("state_get", {"path": "anims"}))["value"]
+    r.check("anim_set read back via state_get(anims)",
+            anims.get("chain") == {"frames": [20, 21], "frame_ms": 83,
+                                   "loop": "pingpong"},
+            f"anims.chain={anims.get('chain')}")
+    art_png = os.path.join(snapdir, "art_sheet.png")
+    ep = _result(c.request("sheet_export_png", {"path": art_png}))
+    sheet_ok, dims = False, "no file"
+    if ep.get("ok") is True and os.path.exists(art_png):
+        with open(art_png, "rb") as f:
+            head = f.read(24)
+        w, h = struct.unpack(">II", head[16:24])
+        dims = f"{w}x{h} PNG at {ep.get('path')}"
+        sheet_ok = head[:8] == PNG_MAGIC and (w, h) == (256, 256)
+    r.check("sheet_export_png writes a 256x256 PNG", sheet_ok, dims)
 
     # ---------------- state_set poke + reset ----------------
     sv = _result(c.request("state_set", {"path": "camera.x", "value": 7}))

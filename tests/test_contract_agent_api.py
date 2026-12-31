@@ -521,3 +521,228 @@ def test_agent_tool_sample_set(tmp_path, mcp_session):
                             {"slot": 1, "path": str(tmp_path / "nope.wav")})
     assert err["code"] == -32000 and "not found" in err["message"]
     assert mcp_session.result("ping", {}) == {}
+
+
+# ----------------------------------------------------------------------
+# art-pipeline tool surface (sprite_set / sprite_fill / sheet_import_png /
+# sheet_export_png / anim_set) against a live `py16 mcp` subprocess.
+# Sprite-sheet pixels are verified headlessly by exporting the live sheet
+# with sheet_export_png and re-reading the PNG in-process (pygame.image.load
+# needs no display); sheet_export_png is proven byte-identical to the
+# cart_save sidecar in its own test, so this probe is the sidecar probe.
+# ----------------------------------------------------------------------
+def _export_sheet_png(mcp_session, tmp_path, name="sheet.png"):
+    """Export the live sprite sheet through the MCP server and load the
+    PNG back in-process for pixel probes (headless-safe)."""
+    out = tmp_path / name
+    res = mcp_session.result("sheet_export_png", {"path": str(out)})
+    assert res["ok"] is True and os.path.samefile(res["path"], out)
+    return pygame.image.load(str(out))
+
+
+def test_agent_tool_sprite_set(tmp_path, mcp_session):
+    """sprite_set: paints a character-grid literal onto the sheet (pixels
+    verified via sheet_export_png probes at the slot coordinates); bad
+    id/ragged grid/unknown char/bad colors are JSON-RPC errors."""
+    from py16.core import PALETTE
+
+    grid = ["88888888", "8......8", "8......8", "8......8",
+            "8......8", "8......8", "8......8", "88888888"]
+    res = mcp_session.result("sprite_set", {"sprite_id": 5, "grid": grid})
+    assert res == {"ok": True, "sprite_id": 5}
+    img = _export_sheet_png(mcp_session, tmp_path)
+    sx, sy = (5 % 32) * 8, (5 // 32) * 8          # slot origin (40, 0)
+    assert tuple(img.get_at((sx, sy))[:3]) == PALETTE[8]
+    assert tuple(img.get_at((sx + 7, sy + 7))[:3]) == PALETTE[8]
+    assert tuple(img.get_at((sx + 1, sy + 1))[:3]) == PALETTE[0]  # '.' kept
+
+    # custom colors map (char -> palette index 0..255)
+    res = mcp_session.result("sprite_set", {
+        "sprite_id": 5,
+        "grid": ["####", "####", "####", "####"],
+        "colors": {"#": 200}})
+    assert res == {"ok": True, "sprite_id": 5}
+    img = _export_sheet_png(mcp_session, tmp_path, "sheet2.png")
+    assert tuple(img.get_at((sx, sy))[:3]) == PALETTE[200]
+    assert tuple(img.get_at((sx + 3, sy + 3))[:3]) == PALETTE[200]
+
+    # one-string grid form (whitespace/newline-split)
+    res = mcp_session.result("sprite_set", {"sprite_id": 7, "grid": "a3 a3"})
+    assert res == {"ok": True, "sprite_id": 7}
+    img = _export_sheet_png(mcp_session, tmp_path, "sheet3.png")
+    sx7 = (7 % 32) * 8
+    assert tuple(img.get_at((sx7, 0))[:3]) == PALETTE[10]     # 'a' -> 10
+    assert tuple(img.get_at((sx7 + 1, 0))[:3]) == PALETTE[3]  # '3' -> 3
+
+    # validation errors (server keeps serving afterwards)
+    err = mcp_session.error("sprite_set", {"sprite_id": 2000, "grid": ["aa"]})
+    assert err["code"] == -32602
+    err = mcp_session.error("sprite_set", {"sprite_id": 0,
+                                           "grid": ["aaa", "aa"]})
+    assert err["code"] == -32602 and "ragged" in err["message"]
+    err = mcp_session.error("sprite_set", {"sprite_id": 0, "grid": ["zz"]})
+    assert err["code"] == -32602 and "colors map" in err["message"]
+    err = mcp_session.error("sprite_set", {"sprite_id": 0, "grid": 42})
+    assert err["code"] == -32602
+    err = mcp_session.error("sprite_set", {"sprite_id": 0, "grid": ["aa"],
+                                           "colors": {"#": 999}})
+    assert err["code"] == -32602
+    assert mcp_session.result("ping", {}) == {}
+
+
+def test_agent_tool_sprite_fill(tmp_path, mcp_session):
+    """sprite_fill: fills a cel solid with one palette color (verified
+    over the whole 8x8 slot via sheet_export_png pixels); the default
+    color_index is 0; bad id/color are JSON-RPC errors."""
+    from py16.core import PALETTE
+
+    res = mcp_session.result("sprite_fill", {"sprite_id": 7, "color_index": 9})
+    assert res == {"ok": True, "sprite_id": 7}
+    img = _export_sheet_png(mcp_session, tmp_path)
+    sx, sy = (7 % 32) * 8, (7 // 32) * 8
+    for y in range(8):
+        for x in range(8):
+            assert tuple(img.get_at((sx + x, sy + y))[:3]) == PALETTE[9]
+    assert tuple(img.get_at((sx + 8, sy))[:3]) == PALETTE[0]   # outside slot
+
+    # default color_index = 0 (fills over the previous fill)
+    res = mcp_session.result("sprite_fill", {"sprite_id": 7})
+    assert res == {"ok": True, "sprite_id": 7}
+    img = _export_sheet_png(mcp_session, tmp_path, "sheet2.png")
+    assert tuple(img.get_at((sx, sy))[:3]) == PALETTE[0]
+    assert tuple(img.get_at((sx + 7, sy + 7))[:3]) == PALETTE[0]
+
+    # validation errors (server keeps serving afterwards)
+    err = mcp_session.error("sprite_fill", {"sprite_id": 1024})
+    assert err["code"] == -32602
+    err = mcp_session.error("sprite_fill", {"sprite_id": 0,
+                                            "color_index": 256})
+    assert err["code"] == -32602
+    err = mcp_session.error("sprite_fill", {"sprite_id": 0,
+                                            "color_index": "x"})
+    assert err["code"] == -32602
+    assert mcp_session.result("ping", {}) == {}
+
+
+def test_agent_tool_sheet_import_png(tmp_path, mcp_session):
+    """sheet_import_png: quantizes a PNG onto the effective palette
+    (verified via sheet_export_png pixels, including the clip to the
+    256x256 sheet); quantize=false is refused (-32602: the .sheet.png
+    sidecar is the verbatim path); missing file is an app error."""
+    from py16.core import PALETTE
+
+    # a 4x4 PNG in an off-palette color: import must land on the NEAREST
+    # palette entry (the engine's squared-RGB nearest, first minimal idx)
+    src_rgb = (123, 45, 67)
+    want = min(range(256),
+               key=lambda i: sum((a - b) ** 2
+                                 for a, b in zip(PALETTE[i], src_rgb)))
+    assert PALETTE[want] != src_rgb, "test color must be off-palette"
+    src = tmp_path / "tiny.png"
+    surf = pygame.Surface((4, 4))
+    surf.fill(src_rgb)
+    pygame.image.save(surf, str(src))
+
+    res = mcp_session.result("sheet_import_png", {"path": str(src)})
+    assert res == {"ok": True, "width": 4, "height": 4}
+    img = _export_sheet_png(mcp_session, tmp_path)
+    for y in range(4):
+        for x in range(4):
+            assert tuple(img.get_at((x, y))[:3]) == PALETTE[want]
+
+    # import only overwrites its (clipped) region: a filled slot far
+    # from (0, 0) survives, and a too-wide PNG reports its clipped size
+    mcp_session.result("sprite_fill", {"sprite_id": 300, "color_index": 11})
+    big = tmp_path / "wide.png"
+    surf = pygame.Surface((300, 2))
+    surf.fill(PALETTE[8])
+    pygame.image.save(surf, str(big))
+    res = mcp_session.result("sheet_import_png", {"path": str(big)})
+    assert res == {"ok": True, "width": 256, "height": 2}
+    img = _export_sheet_png(mcp_session, tmp_path, "sheet2.png")
+    sx, sy = (300 % 32) * 8, (300 // 32) * 8
+    assert tuple(img.get_at((sx, sy))[:3]) == PALETTE[11]
+    assert tuple(img.get_at((255, 1))[:3]) == PALETTE[8]   # clipped width
+
+    # quantize=false is refused: verbatim import is the sidecar's domain
+    err = mcp_session.error("sheet_import_png",
+                            {"path": str(src), "quantize": False})
+    assert err["code"] == -32602 and "sidecar" in err["message"]
+    # validation / app errors (server keeps serving afterwards)
+    err = mcp_session.error("sheet_import_png", {"path": 42})
+    assert err["code"] == -32602
+    err = mcp_session.error("sheet_import_png",
+                            {"path": str(tmp_path / "nope.png")})
+    assert err["code"] == -32000 and "not found" in err["message"]
+    assert mcp_session.result("ping", {}) == {}
+
+
+def test_agent_tool_sheet_export_png(tmp_path, mcp_session):
+    """sheet_export_png: writes the 256x256 sheet as a PNG whose pixels
+    re-read correctly and whose bytes match the cart_save sheet.png
+    sidecar byte-identically; unwritable path is an app error."""
+    from py16.core import PALETTE
+
+    cart = _write_cart(tmp_path, "mini_cart.py", RND_CART)
+    assert mcp_session.result("boot", {"cart_path": str(cart)}).get("ok")
+    mcp_session.result("sprite_fill", {"sprite_id": 4, "color_index": 10})
+
+    out = tmp_path / "export.png"
+    res = mcp_session.result("sheet_export_png", {"path": str(out)})
+    assert res["ok"] is True and os.path.samefile(res["path"], out)
+    assert out.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    img = pygame.image.load(str(out))
+    assert (img.get_width(), img.get_height()) == (256, 256)
+    sx, sy = (4 % 32) * 8, (4 // 32) * 8
+    for y in range(8):
+        for x in range(8):
+            assert tuple(img.get_at((sx + x, sy + y))[:3]) == PALETTE[10]
+
+    # byte-identical to the save_cart sidecar (same writer, same sheet)
+    mcp_session.result("cart_save", {"path": str(tmp_path / "saved.p16")})
+    side = tmp_path / "saved.sheet.png"
+    assert side.exists() and side.read_bytes() == out.read_bytes()
+
+    # validation / app errors (server keeps serving afterwards)
+    err = mcp_session.error("sheet_export_png", {"path": 42})
+    assert err["code"] == -32602
+    err = mcp_session.error("sheet_export_png",
+                            {"path": str(tmp_path / "no_dir" / "x.png")})
+    assert err["code"] == -32000 and "cannot write" in err["message"]
+    assert mcp_session.result("ping", {}) == {}
+
+
+def test_agent_tool_anim_set(mcp_session):
+    """anim_set: installs a named animation readable via
+    state_get(\"anims\") (frames/frame_ms/loop exactly); bad
+    name/frames/loop/fps are JSON-RPC errors."""
+    res = mcp_session.result("anim_set", {"name": "walk", "frames": [1, 2, 3],
+                                          "fps": 10, "loop": "pingpong"})
+    assert res == {"ok": True, "name": "walk"}
+    anims = mcp_session.result("state_get", {"path": "anims"})["value"]
+    assert anims["walk"] == {"frames": [1, 2, 3], "frame_ms": 100,
+                             "loop": "pingpong"}
+
+    # defaults: fps=8 -> frame_ms 125, loop "loop"; replace is in place
+    res = mcp_session.result("anim_set", {"name": "walk", "frames": [5]})
+    assert res == {"ok": True, "name": "walk"}
+    anims = mcp_session.result("state_get", {"path": "anims"})["value"]
+    assert anims["walk"] == {"frames": [5], "frame_ms": 125, "loop": "loop"}
+
+    # validation errors (server keeps serving afterwards)
+    err = mcp_session.error("anim_set", {"name": "bad", "frames": [1],
+                                         "loop": "spin"})
+    assert err["code"] == -32602 and "loop" in err["message"]
+    err = mcp_session.error("anim_set", {"name": "bad", "frames": [2000]})
+    assert err["code"] == -32602
+    err = mcp_session.error("anim_set", {"name": "bad", "frames": []})
+    assert err["code"] == -32602
+    err = mcp_session.error("anim_set", {"name": "", "frames": [1]})
+    assert err["code"] == -32602
+    err = mcp_session.error("anim_set", {"name": "bad", "frames": [1],
+                                         "fps": "fast"})
+    assert err["code"] == -32602 and "fps must be a number" in err["message"]
+    err = mcp_session.error("anim_set", {"name": "bad", "frames": [1],
+                                         "fps": 0})
+    assert err["code"] == -32602 and "fps" in err["message"]
+    assert mcp_session.result("ping", {}) == {}
