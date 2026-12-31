@@ -105,6 +105,10 @@ def _init_engine():
     from . import samples
     samples.init_state()
 
+    # Initialize named animations (A2, art pipeline)
+    from . import anims
+    anims.init_state()
+
     # Initialize gamepad / joystick subsystem. Skipped when disabled
     # (headless programmatic runs): a real gamepad would inject
     # nondeterministic input into supposedly reproducible runs.

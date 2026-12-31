@@ -154,9 +154,10 @@ from .audio import (
     tone,
     WAVE_SQUARE, WAVE_TRIANGLE, WAVE_SAW, WAVE_NOISE,
 )
-from .tracker import sfx, music
+from .sfx_data import notes, sfx_from_notes
+from .tracker import sfx, music, render_sfx_pcm, sfx_write_wav
 from .samples import (
-    load_sample, play_sample, clear_sample,
+    load_sample, play_sample, clear_sample, sample_set,
     set_sample_name, set_sample_base_note,
     NUM_SAMPLES,
 )
@@ -272,6 +273,8 @@ __all__ = [
     "MAX_PLAYERS",
     # Audio
     "sfx", "music", "tone",
+    "notes", "sfx_from_notes", "render_sfx_pcm", "sfx_write_wav",
+    "sample_set",
     "WAVE_SQUARE", "WAVE_TRIANGLE", "WAVE_SAW", "WAVE_NOISE",
     "load_sample", "play_sample", "clear_sample", "set_sample_name",
     "set_sample_base_note", "NUM_SAMPLES",

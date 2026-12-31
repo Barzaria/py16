@@ -220,7 +220,9 @@ def test_wiki_examples_whitelist_compat(engine):
 # (both derive from py16.__all__ via sandbox.api_names()).
 # ----------------------------------------------------------------------
 ART_PIPELINE_NAMES = ("sprite", "anim_set", "anim_frame", "anim",
-                      "anim_get", "anim_del")
+                      "anim_get", "anim_del",
+                      "notes", "sfx_from_notes", "render_sfx_pcm",
+                      "sfx_write_wav", "sample_set")
 
 
 def test_art_pipeline_names_in_sandbox_surface(engine):
@@ -240,12 +242,15 @@ def test_art_pipeline_carts_execute(engine):
         def init():
             sprite(0, ("12", "34"))
             anim_set("w", [0], fps=4)
+            cells = notes("c4 e4 g4")
         def update():
             pass
         def draw():
             cls(1)
             anim("w", 0, 4, 4)
             py16.anim_frame("w", 9)
+            py16.render_sfx_pcm(
+                py16.sfx_from_notes("c4 e4 g4", inst=1), frames=100)
     """)
     assert (ok, msg) == (True, "RELOAD OK")
     state.cart_init_fn()
