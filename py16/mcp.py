@@ -18,9 +18,14 @@ Two layers on one single-threaded stdio loop (newline-delimited JSON-RPC
    - ``reset()``                  fresh engine state, cart unloaded
    - ``snapshot()``               wrap py16.snapshot() (M4 machine state)
    - ``restore(snap)``            wrap py16.restore(snap)
+   - ``cart_save(path=None)``     save the booted cart (.p16 + sheet.png)
+   - ``sfx_set(patch_id, patch)`` replace an SFX patch (dict/notes_text)
+   - ``music_set(kind, id, data)`` write a music pattern or track
+   - ``sfx_render_preview(patch_id, path)`` patch -> WAV (mixer-free)
+   - ``sample_set(slot, path)``   load a .ogg/.wav sample (slot 0..15)
 
 2. **MCP protocol layer** so real MCP clients can connect over stdio:
-   ``initialize``, ``tools/list`` (the 9 methods above as tools with
+   ``initialize``, ``tools/list`` (the 14 methods above as tools with
    inputSchema), ``tools/call`` (dispatches to the same functions),
    ``notifications/initialized`` (accepted silently), ``ping``.
 
@@ -838,6 +843,296 @@ def restore(snap):
 
 
 # ----------------------------------------------------------------------
+# cart / audio authoring tools (F5 save, SFX+music data, WAV previews)
+# ----------------------------------------------------------------------
+def _want_int(tool, name, value, lo, hi):
+    """Tool-boundary integer validation (bools are not ints here)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise McpError(f"{tool}: {name} must be an integer, got "
+                       f"{type(value).__name__}", INVALID_PARAMS)
+    if not lo <= value <= hi:
+        raise McpError(f"{tool}: {name} must be {lo}..{hi}", INVALID_PARAMS)
+    return value
+
+
+def _want_number(tool, name, value, lo, hi):
+    """Tool-boundary number validation (bools are not numbers here)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise McpError(f"{tool}: {name} must be a number, got "
+                       f"{type(value).__name__}", INVALID_PARAMS)
+    if not lo <= value <= hi:
+        raise McpError(f"{tool}: {name} must be {lo}..{hi}", INVALID_PARAMS)
+    return value
+
+
+def _want_ref(tool, name, value, hi):
+    """An id 0..hi, or the 255 'empty' marker (SFX_EMPTY / NOTE_EMPTY)."""
+    v = _want_int(tool, name, value, 0, 255)
+    if v > hi and v != 255:
+        raise McpError(f"{tool}: {name} must be 0..{hi} (or 255 = empty)",
+                       INVALID_PARAMS)
+    return v
+
+
+def _want_path(tool, path):
+    if not isinstance(path, str) or not path.strip():
+        raise McpError(f"{tool}: path must be a non-empty string",
+                       INVALID_PARAMS)
+    return os.path.abspath(os.path.expanduser(path))
+
+
+def _ensure_audio_tables():
+    """Live tracker/samples data for the authoring tools. Standalone-
+    friendly like snapshot(): bootstrap a fresh engine if nothing has
+    run yet; a booted session's data is edited in place."""
+    _ensure_pygame()
+    from py16 import state
+    if getattr(state, "screen", None) is None:
+        _reset_engine()
+    from py16 import samples, tracker
+    tracker.init_tracker_state()
+    samples.init_state()
+
+
+def cart_save(path=None):
+    """Save the currently booted cart via cart.save_cart: a .p16 JSON
+    cart plus the <name>.sheet.png sidecar.
+
+    `path` is the destination; the default mirrors the engine's F5
+    logic (core._derive_cart_save_path): beside the cart source with the
+    extension replaced by .p16, or <carts_dir>/untitled.p16 for carts
+    without a file. Returns {"ok", "path"} (resolved absolute path)."""
+    _require_booted()
+    from py16 import cart as _cart
+    if path is None:
+        from py16 import core
+        out = os.path.abspath(core._derive_cart_save_path(".p16"))
+    else:
+        out = _want_path("cart_save", path)
+    try:
+        _cart.save_cart(out)
+    except Exception as e:
+        raise McpError(f"cart_save: cannot write {out!r}: {e}")
+    return {"ok": True, "path": out}
+
+
+_SFX_PATCH_FIELDS = ("speed", "loop_start", "loop_end", "attack_ms",
+                     "decay_ms", "sustain", "release_ms", "pulse_width",
+                     "notes")
+_SFX_ENV_FIELDS = ("attack_ms", "decay_ms", "sustain", "release_ms",
+                   "pulse_width", "loop_start", "loop_end")
+
+
+def _validated_sfx_patch(patch):
+    """Validate + normalize a full SFX patch dict against the
+    make_empty_sfx() schema (py16.sfx_data): speed 1..32, loop_start
+    0..31, loop_end 0..32, attack_ms 0..200, decay_ms 0..500, sustain
+    0.0..1.0, release_ms 0..500, pulse_width 0.0..1.0, and exactly
+    NOTES_PER_SFX note cells of [note 0..63|255, inst 0..23, vol 0..7,
+    fx 0..7]. Missing fields take make_empty_sfx() defaults; cells
+    normalize to tuples (the engine's live representation)."""
+    from py16 import sfx_data
+    if not isinstance(patch, dict):
+        raise McpError("sfx_set: patch must be an object", INVALID_PARAMS)
+    unknown = [k for k in patch if k not in _SFX_PATCH_FIELDS]
+    if unknown:
+        raise McpError(f"sfx_set: unknown patch field(s): "
+                       f"{', '.join(sorted(map(str, unknown)))}",
+                       INVALID_PARAMS)
+    out = sfx_data.make_empty_sfx()
+    out["speed"] = _want_int("sfx_set", "speed",
+                            patch.get("speed", out["speed"]), 1, 32)
+    out["loop_start"] = _want_int("sfx_set", "loop_start",
+                                 patch.get("loop_start", out["loop_start"]),
+                                 0, 31)
+    out["loop_end"] = _want_int("sfx_set", "loop_end",
+                               patch.get("loop_end", out["loop_end"]), 0, 32)
+    out["attack_ms"] = _want_int("sfx_set", "attack_ms",
+                                patch.get("attack_ms", out["attack_ms"]),
+                                0, 200)
+    out["decay_ms"] = _want_int("sfx_set", "decay_ms",
+                               patch.get("decay_ms", out["decay_ms"]), 0, 500)
+    out["sustain"] = _want_number("sfx_set", "sustain",
+                                 patch.get("sustain", out["sustain"]),
+                                 0.0, 1.0)
+    out["release_ms"] = _want_int("sfx_set", "release_ms",
+                                 patch.get("release_ms", out["release_ms"]),
+                                 0, 500)
+    out["pulse_width"] = _want_number("sfx_set", "pulse_width",
+                                     patch.get("pulse_width",
+                                               out["pulse_width"]), 0.0, 1.0)
+    if "notes" in patch:
+        cells = patch["notes"]
+        if not isinstance(cells, (list, tuple)) or \
+                len(cells) != sfx_data.NOTES_PER_SFX:
+            raise McpError(f"sfx_set: notes must be a list of "
+                           f"{sfx_data.NOTES_PER_SFX} cells of "
+                           f"[note, inst, vol, fx]", INVALID_PARAMS)
+        norm = []
+        for i, cell in enumerate(cells):
+            if not isinstance(cell, (list, tuple)) or len(cell) != 4:
+                raise McpError(f"sfx_set: notes[{i}] must be "
+                               f"[note, inst, vol, fx]", INVALID_PARAMS)
+            norm.append((
+                _want_ref("sfx_set", f"notes[{i}].note", cell[0], 63),
+                _want_int("sfx_set", f"notes[{i}].inst", cell[1], 0,
+                          sfx_data.INST_SAMPLE_LAST),
+                _want_int("sfx_set", f"notes[{i}].vol", cell[2], 0, 7),
+                _want_int("sfx_set", f"notes[{i}].fx", cell[3], 0, 7),
+            ))
+        out["notes"] = norm
+    return out
+
+
+def _patch_from_notes_text(spec):
+    """Expand a {notes_text, inst?, vol?, speed?, envelope?...} authoring
+    object through sfx_data.sfx_from_notes() into a full patch."""
+    from py16 import sfx_data
+    allowed = {"notes_text", "inst", "vol", "speed"} | set(_SFX_ENV_FIELDS)
+    unknown = [k for k in spec if k not in allowed]
+    if unknown:
+        raise McpError(f"sfx_set: unknown patch field(s): "
+                       f"{', '.join(sorted(map(str, unknown)))}",
+                       INVALID_PARAMS)
+    text = spec["notes_text"]
+    if not isinstance(text, str):
+        raise McpError("sfx_set: notes_text must be a string", INVALID_PARAMS)
+    args = {}
+    for k in ("inst", "vol", "speed"):
+        if k in spec:
+            args[k] = spec[k]
+    env = {k: spec[k] for k in _SFX_ENV_FIELDS if k in spec}
+    try:
+        return sfx_data.sfx_from_notes(text, **args, **env)
+    except ValueError as e:
+        raise McpError(f"sfx_set: {e}", INVALID_PARAMS)
+
+
+def sfx_set(patch_id, patch):
+    """Replace SFX patch `patch_id` (0..63) in the live tracker data.
+
+    `patch` is either a full patch object (validated against the
+    make_empty_sfx() schema: 32 note cells of [note, inst, vol, fx] plus
+    speed/loop/envelope fields) or an object carrying `notes_text` (a
+    note string for sfx_data.notes()) plus optional inst/vol/speed/
+    envelope fields, expanded via sfx_data.sfx_from_notes(). Returns
+    {"ok": true}."""
+    _ensure_audio_tables()
+    pid = _want_int("sfx_set", "patch_id", patch_id, 0, 63)
+    if not isinstance(patch, dict):
+        raise McpError("sfx_set: patch must be an object", INVALID_PARAMS)
+    if "notes_text" in patch and "notes" in patch:
+        raise McpError("sfx_set: patch must carry either `notes` or "
+                       "`notes_text`, not both", INVALID_PARAMS)
+    if "notes_text" in patch:
+        built = _patch_from_notes_text(patch)
+    elif "notes" in patch:
+        built = patch
+    else:
+        raise McpError("sfx_set: patch must carry either `notes` (full "
+                       "patch object) or `notes_text` (note string)",
+                       INVALID_PARAMS)
+    from py16 import state
+    state.sfx_patches[pid] = _validated_sfx_patch(built)
+    # No cache purge - the F3 SFX editor (editors_audio) does none
+    # either: state.sfx_cache / state.note_sound_cache are keyed by
+    # synthesis parameters, so a replaced patch only ever produces new
+    # cache keys (its sounds rebuild on demand), never a stale Sound.
+    return {"ok": True}
+
+
+def music_set(kind, id, data):
+    """Write one music slot in the live tracker data.
+
+    kind "pattern": id 0..63, data = {"channels": [4 ints, each an SFX
+    patch id 0..63 or 255 = empty], "loop": bool, "stop": bool}.
+    kind "track": id 0..7, data = a list of pattern ids (ints 0..63).
+    Returns {"ok": true}."""
+    _ensure_audio_tables()
+    from py16 import state, sfx_data
+    if kind == "pattern":
+        pid = _want_int("music_set", "id", id, 0, sfx_data.NUM_PATTERNS - 1)
+        if not isinstance(data, dict):
+            raise McpError("music_set: pattern data must be an object "
+                           "{channels, loop, stop}", INVALID_PARAMS)
+        unknown = [k for k in data if k not in ("channels", "loop", "stop")]
+        if unknown:
+            raise McpError(f"music_set: unknown pattern field(s): "
+                           f"{', '.join(sorted(map(str, unknown)))}",
+                           INVALID_PARAMS)
+        chans = data.get("channels")
+        if not isinstance(chans, (list, tuple)) or \
+                len(chans) != sfx_data.CHANNELS_PER_PAT:
+            raise McpError(f"music_set: channels must be a list of "
+                           f"{sfx_data.CHANNELS_PER_PAT} SFX ids (0..63 or "
+                           f"{sfx_data.SFX_EMPTY} = empty)", INVALID_PARAMS)
+        flags = {}
+        for flag in ("loop", "stop"):
+            v = data.get(flag, False)
+            if not isinstance(v, bool):
+                raise McpError(f"music_set: {flag} must be true or false",
+                               INVALID_PARAMS)
+            flags[flag] = v
+        state.music_patterns[pid] = {
+            "channels": [_want_ref("music_set", f"channels[{i}]", c,
+                                   sfx_data.NUM_SFX - 1)
+                         for i, c in enumerate(chans)],
+            "loop": flags["loop"],
+            "stop": flags["stop"],
+        }
+        return {"ok": True}
+    if kind == "track":
+        tid = _want_int("music_set", "id", id, 0, sfx_data.NUM_TRACKS - 1)
+        if not isinstance(data, (list, tuple)):
+            raise McpError("music_set: track data must be a list of "
+                           "pattern ids (ints 0..63)", INVALID_PARAMS)
+        state.music_tracks[tid] = [
+            _want_int("music_set", f"data[{i}]", p, 0,
+                      sfx_data.NUM_PATTERNS - 1)
+            for i, p in enumerate(data)]
+        return {"ok": True}
+    raise McpError("music_set: kind must be \"pattern\" (id 0..63) or "
+                   "\"track\" (id 0..7)", INVALID_PARAMS)
+
+
+def sfx_render_preview(patch_id, path):
+    """Render SFX patch `patch_id` (0..63) to a WAV file at `path`
+    (44100 Hz, mono, 16-bit) via tracker.sfx_write_wav - no mixer
+    involvement, so it works under the SDL dummy drivers. Returns
+    {"ok", "path"} (resolved absolute path)."""
+    _ensure_audio_tables()
+    from py16 import state, tracker
+    pid = _want_int("sfx_render_preview", "patch_id", patch_id, 0, 63)
+    out = _want_path("sfx_render_preview", path)
+    try:
+        tracker.sfx_write_wav(state.sfx_patches[pid], out)
+    except (OSError, ValueError) as e:
+        raise McpError(f"sfx_render_preview: cannot write {out!r}: {e}")
+    return {"ok": True, "path": out}
+
+
+def sample_set(slot, path):
+    """Load an audio sample (.ogg/.wav, <= 256 KB) into sample slot
+    0..15 via samples.sample_set (the slot's pitch-shifted Sound cache
+    is purged there). Returns {"ok", "slot", "path", "name", "format",
+    "base_note"}."""
+    _ensure_audio_tables()
+    from py16 import samples
+    s = _want_int("sample_set", "slot", slot, 0, samples.NUM_SAMPLES - 1)
+    src = _want_path("sample_set", path)
+    try:
+        info = samples.sample_set(s, src)
+    except FileNotFoundError:
+        raise McpError(f"sample_set: file not found: {src}")
+    except ValueError as e:
+        raise McpError(f"sample_set: {e}", INVALID_PARAMS)
+    return {"ok": True, "slot": s, "path": src,
+            "name": info.get("name", ""),
+            "format": info.get("format"),
+            "base_note": info.get("base_note")}
+
+
+# ----------------------------------------------------------------------
 # MCP protocol layer
 # ----------------------------------------------------------------------
 def _tool_specs():
@@ -908,6 +1203,62 @@ def _tool_specs():
              "properties": {"snap": {"type": "object",
                                      "description": "snapshot object from snapshot()"}},
              "required": ["snap"]}},
+        {"name": "cart_save",
+         "description": "Save the currently booted cart as a .p16 JSON "
+                        "cart + <name>.sheet.png sidecar (cart.save_cart). "
+                        "Default destination mirrors the engine's F5 logic "
+                        "(beside the cart source, else "
+                        "~/.py16/carts/untitled.p16).",
+         "inputSchema": {
+             "type": "object",
+             "properties": {"path": {"type": "string",
+                                     "description": "optional destination (.p16)"}}}},
+        {"name": "sfx_set",
+         "description": "Replace SFX patch 0..63. `patch` is a full patch "
+                        "object (32 note cells of [note, inst, vol, fx] + "
+                        "speed/loop/envelope fields) or {notes_text, inst?, "
+                        "vol?, speed?, envelope...} expanded via "
+                        "sfx_data.sfx_from_notes().",
+         "inputSchema": {
+             "type": "object",
+             "properties": {"patch_id": {"type": "integer",
+                                         "minimum": 0, "maximum": 63},
+                            "patch": {"type": "object"}},
+             "required": ["patch_id", "patch"]}},
+        {"name": "music_set",
+         "description": "Write music data: kind \"pattern\" -> id 0..63, "
+                        "data {channels: 4x SFX id 0..63|255, loop: bool, "
+                        "stop: bool}; kind \"track\" -> id 0..7, data = "
+                        "list of pattern ids 0..63.",
+         "inputSchema": {
+             "type": "object",
+             "properties": {"kind": {"type": "string",
+                                     "enum": ["pattern", "track"]},
+                            "id": {"type": "integer",
+                                   "minimum": 0, "maximum": 63},
+                            "data": {}},
+             "required": ["kind", "id", "data"]}},
+        {"name": "sfx_render_preview",
+         "description": "Render SFX patch 0..63 to a WAV file (44100 Hz, "
+                        "mono, 16-bit) via tracker.sfx_write_wav (no mixer "
+                        "involvement).",
+         "inputSchema": {
+             "type": "object",
+             "properties": {"patch_id": {"type": "integer",
+                                         "minimum": 0, "maximum": 63},
+                            "path": {"type": "string",
+                                     "description": "destination .wav file"}},
+             "required": ["patch_id", "path"]}},
+        {"name": "sample_set",
+         "description": "Load a .ogg/.wav sample (<= 256 KB) into sample "
+                        "slot 0..15 (samples.sample_set).",
+         "inputSchema": {
+             "type": "object",
+             "properties": {"slot": {"type": "integer",
+                                     "minimum": 0, "maximum": 15},
+                            "path": {"type": "string",
+                                     "description": "source .ogg/.wav file"}},
+             "required": ["slot", "path"]}},
     ]
 
 
@@ -921,6 +1272,11 @@ _METHODS = {
     "reset": reset,
     "snapshot": snapshot,
     "restore": restore,
+    "cart_save": cart_save,
+    "sfx_set": sfx_set,
+    "music_set": music_set,
+    "sfx_render_preview": sfx_render_preview,
+    "sample_set": sample_set,
 }
 
 

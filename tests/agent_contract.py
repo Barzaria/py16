@@ -7,7 +7,7 @@ LLM agent would do (this doubles as the docs/agent_api.md transcript
 generator):
 
   1.  MCP handshake: initialize + notifications/initialized + tools/list
-      (9 tools), one tools/call round-trip
+      (14 tools), one tools/call round-trip
   2.  protocol hardening: malformed line -> -32700, unknown method ->
       -32601, server stays alive
   3.  boot pong (examples/wiki/pong.py)
@@ -33,7 +33,10 @@ generator):
       continues the machine exactly only while the namespace still
       holds the snapshotted point in the program (proof-script
       scenario 2).
-  8.  state_set() poke, reset() -> frame_count 0
+  8.  authoring tools chained: sfx_set (from a notes_text string) ->
+      sfx_render_preview (real WAV, re-read with stdlib wave) ->
+      cart_save (.p16 + sheet.png sidecar)
+  9.  state_set() poke, reset() -> frame_count 0
 
 Prints one PASS/FAIL line per check and a summary. Exit code 0 = all
 checks passed. Runs headless anywhere; the python executable is
@@ -55,7 +58,9 @@ PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 CLONE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PONG = os.path.join(CLONE_ROOT, "examples", "wiki", "pong.py")
 EXPECTED_TOOLS = ("boot", "step", "screenshot", "state_get", "state_set",
-                  "input_inject", "reset", "snapshot", "restore")
+                  "input_inject", "reset", "snapshot", "restore",
+                  "cart_save", "sfx_set", "music_set", "sfx_render_preview",
+                  "sample_set")
 
 
 class RpcClient:
@@ -367,6 +372,45 @@ def run_session(c, r, snapdir):
             f"frame_count={st.get('frame_count')} "
             f"sha256 {replay400[:16]}... vs continuous {cont400[:16]}... "
             f"({live})")
+
+    # ---------------- authoring chain: sfx_set -> preview -> save -----
+    # The new authoring tools chained like an agent session: write an
+    # SFX patch from a note string, render it to a WAV (verified with
+    # the stdlib wave module) and save the booted cart (.p16 +
+    # sheet.png sidecar).
+    if CLONE_ROOT not in sys.path:
+        sys.path.insert(0, CLONE_ROOT)
+    from py16 import sfx_data
+
+    text = "c3 e3 g3 - c4 e4 - -"
+    sv = _result(c.request("sfx_set", {"patch_id": 0, "patch": {
+        "notes_text": text, "inst": 0, "vol": 7, "speed": 3}}))
+    r.check("sfx_set (notes_text)", sv == {"ok": True}, f"result={sv}")
+    cells = _result(c.request("state_get",
+                              {"path": "sfx_patches.0.notes"}))["value"]
+    want = sfx_data.notes(text)
+    r.check("sfx_set notes_text expands to 32 cells",
+            len(cells) == 32 and [c[0] for c in cells] == want,
+            f"{len(cells)} cells, notes {want[:8]}...")
+
+    wav = os.path.join(snapdir, "sfx_preview.wav")
+    pv = _result(c.request("sfx_render_preview",
+                           {"patch_id": 0, "path": wav}))
+    import wave as wavemod
+    with wavemod.open(wav, "rb") as w:
+        wav_ok = (w.getnchannels() == 1 and w.getsampwidth() == 2
+                  and w.getframerate() == 44100 and w.getnframes() > 0)
+    r.check("sfx_render_preview writes 44100/mono/16 WAV",
+            pv.get("ok") is True and os.path.exists(wav) and wav_ok,
+            f"path={pv.get('path')}")
+
+    saved = os.path.join(snapdir, "agent_cart.p16")
+    cs = _result(c.request("cart_save", {"path": saved}))
+    r.check("cart_save writes .p16 + sheet.png sidecar",
+            cs.get("ok") is True and os.path.exists(saved)
+            and os.path.exists(os.path.join(snapdir,
+                                            "agent_cart.sheet.png")),
+            f"path={cs.get('path')}")
 
     # ---------------- state_set poke + reset ----------------
     sv = _result(c.request("state_set", {"path": "camera.x", "value": 7}))
