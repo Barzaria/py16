@@ -7,6 +7,28 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Art-pipeline: agent-integrated asset authoring** (branch `art-pipeline`).
+  Cart API: `sprite()` string-literal sprite painting; named animations
+  (`anim_set`/`anim_frame`/`anim`/`anim_get`/`anim_del`, stored in the
+  additive `anims` cart/snapshot key); note-string SFX authoring
+  (`notes`, `sfx_from_notes`), patch/pattern/track installers
+  (`set_sfx_patch`, `set_music_pattern`, `set_music_track`), mixer-free
+  PCM render + WAV export (`render_sfx_pcm`, `sfx_write_wav`), and
+  `sample_set`. `music()` gained a real `fade_ms` fade-out (was dead).
+  `load_spritesheet` now quantizes against the effective palette
+  (incl. `pal_rgb` deltas) and works headless.
+- **MCP agent surface 9 → 19 tools**: `cart_save`, `sprite_set`,
+  `sprite_fill`, `sheet_import_png`, `sheet_export_png`, `anim_set`,
+  `sfx_set` (dict or `notes_text`), `music_set`, `sfx_render_preview`
+  (WAV artifact), `sample_set`. `state_set` denied roots unchanged.
+
+### Fixed
+
+- `docs/modding.md` claimed sample PCM "stays beside the cart"; samples
+  have always been base64-embedded in the `.p16` JSON.
+
 ## [1.2.1] - 2026-12-27
 
 Includes everything from 1.2, which was only available on GitHub.

@@ -70,13 +70,13 @@ JSON-RPC `error` objects `{code, message}`.
 | `cart_save` | `path`: str? (default = F5 logic: beside cart source, else `~/.py16/carts/untitled.p16`) | `{ok, path}` (`.p16` + `.sheet.png` sidecar) | `-32000` no cart loaded / not writable; `-32602` bad path |
 | `sprite_set` | `sprite_id`: int (0..1023), `grid`: [str] \| str, `colors`: {str: int}? | `{ok, sprite_id}` | `-32602` bad id / ragged grid / unknown char / out of sheet |
 | `sprite_fill` | `sprite_id`: int (0..1023), `color_index`: int (0..255) = 0 | `{ok, sprite_id}` | `-32602` bad id / color |
-| `sheet_import_png` | `path`: str, `quantize`: bool = true | `{ok, width, height}` | `-32000` file missing; `-32602` bad path |
+| `sheet_import_png` | `path`: str, `quantize`: bool = true | `{ok, width, height}` | `-32000` file missing; `-32602` bad path / non-bool `quantize` / `quantize=false` refused (verbatim = sidecar domain) |
 | `sheet_export_png` | `path`: str | `{ok, path}` (256x256 RGB PNG, sidecar-identical) | `-32000` not writable; `-32602` bad path |
-| `anim_set` | `name`: str, `frames`: [int], `fps`: number = 8, `loop`: `"loop"`\|`"once"`\|`"pingpong"` = `"loop"` | `{ok, name}` | `-32602` bad name / frames / loop |
+| `anim_set` | `name`: str, `frames`: [int], `fps`: number = 8, `loop`: `"loop"`\|`"once"`\|`"pingpong"` = `"loop"` | `{ok, name}` | `-32602` bad name / frames / loop / fps |
 | `sfx_set` | `patch_id`: int (0..63), `patch`: object (full dict or `{notes_text, ...}`) | `{ok}` | `-32602` bad id / schema / ambiguous `notes`+`notes_text` |
 | `music_set` | `kind`: `"pattern"`\|`"track"`, `id`: int, `data`: object \| [int] | `{ok}` | `-32602` bad kind / id / shape |
 | `sfx_render_preview` | `patch_id`: int (0..63), `path`: str | `{ok, path}` (WAV, 44100/mono/16) | `-32000` not writable; `-32602` bad id / path |
-| `sample_set` | `slot`: int (0..15), `path`: str | `{ok, slot, path, name, format, base_note}` | `-32000` file missing / too large; `-32602` bad slot |
+| `sample_set` | `slot`: int (0..15), `path`: str | `{ok, slot, path, name, format, base_note}` | `-32000` file missing; `-32602` bad slot / too large / unsupported format |
 
 MCP protocol methods: `initialize`, `tools/list`, `tools/call`
 (dispatches to the nineteen tools above), `notifications/*` (accepted,

@@ -69,10 +69,9 @@ def anim_set(name, frames, fps=8, loop="loop", frame_ms=None):
         raise ValueError(f"frames must be a list of sprite ids, got {frames!r}")
     ids = []
     for f in frames:
-        try:
-            i = int(f)
-        except (TypeError, ValueError):
+        if isinstance(f, bool) or not isinstance(f, int):
             raise ValueError(f"frames must be ints 0..{MAX_FRAME_ID}, got {f!r}")
+        i = f
         if not 0 <= i <= MAX_FRAME_ID:
             raise ValueError(f"frames must be ints 0..{MAX_FRAME_ID}, got {i}")
         ids.append(i)
@@ -178,8 +177,10 @@ def restore_from_cart(data):
     table = {}
     if isinstance(data, dict):
         for name, e in data.items():
+            if not isinstance(e, dict):
+                continue
             try:
                 table[name] = _normalize_entry(e)
-            except (TypeError, ValueError):
+            except (AttributeError, TypeError, ValueError):
                 continue
     state.anims = table

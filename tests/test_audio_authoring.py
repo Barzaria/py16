@@ -476,3 +476,106 @@ def test_set_music_pattern_and_track():
         tracker.set_music_track(8, [])
     with pytest.raises(ValueError, match="pattern ids"):
         tracker.set_music_track(0, [99])
+
+
+# ------------------------------------------------- review fixes (D2 hardening)
+
+def test_set_sfx_patch_defaults_missing_header_fields(mixer_ok):
+    """Partial patch dicts install with make_empty_sfx() defaults and
+    never crash tick() (review finding 1: KeyError 'speed')."""
+    cells = [(12, 0, 7, 0)] + [(sfx_data.NOTE_EMPTY, 0, 0, 0)] * 31
+    tracker.set_sfx_patch(0, {"notes": cells})          # no speed etc.
+    p = state.sfx_patches[0]
+    base = sfx_data.make_empty_sfx()
+    assert p["speed"] == base["speed"]
+    assert p["loop_end"] == base["loop_end"]
+    assert p["attack_ms"] == base["attack_ms"]
+    tracker.sfx(0)
+    for _ in range(5):
+        tracker.tick()                                   # must not raise
+
+
+def test_set_sfx_patch_type_checks_header_fields():
+    cells = [(12, 0, 7, 0)] * 32
+    with pytest.raises(ValueError, match="speed"):
+        tracker.set_sfx_patch(0, {"notes": cells, "speed": "fast"})
+    with pytest.raises(ValueError, match="speed"):
+        tracker.set_sfx_patch(0, {"notes": cells, "speed": 99})
+    with pytest.raises(ValueError, match="sustain"):
+        tracker.set_sfx_patch(0, {"notes": cells, "sustain": 2.0})
+    with pytest.raises(ValueError, match="unknown patch field"):
+        tracker.set_sfx_patch(0, {"notes": cells, "bogus": 1})
+
+
+def test_set_sfx_patch_cell_ranges():
+    """Cell values are range-checked (review finding 8)."""
+    def patch(cell):
+        return {"notes": [cell] + [(sfx_data.NOTE_EMPTY, 0, 0, 0)] * 31}
+    with pytest.raises(ValueError, match="note"):
+        tracker.set_sfx_patch(0, patch((200, 0, 0, 0)))
+    with pytest.raises(ValueError, match="inst"):
+        tracker.set_sfx_patch(0, patch((12, 99, 0, 0)))
+    with pytest.raises(ValueError, match="vol"):
+        tracker.set_sfx_patch(0, patch((12, 0, 99, 0)))
+    with pytest.raises(ValueError, match="fx"):
+        tracker.set_sfx_patch(0, patch((12, 0, 0, 99)))
+    tracker.set_sfx_patch(0, patch((sfx_data.NOTE_EMPTY, 255 - 232, 0, 0)))
+    tracker.set_sfx_patch(0, patch((63, 23, 7, 7)))       # maxima fine
+
+
+def test_set_music_pattern_defaults_loop_stop(mixer_ok):
+    """Pattern without loop/stop installs with False defaults and
+    never crashes tick() (review finding 2: KeyError 'stop')."""
+    tracker.set_sfx_patch(0, sfx_data.make_empty_sfx())
+    tracker.set_music_pattern(0, {"channels": [0, 255, 255, 255]})
+    pat = state.music_patterns[0]
+    assert pat["loop"] is False and pat["stop"] is False
+    tracker.set_music_track(0, [0])
+    tracker.music(0)
+    for _ in range(5):
+        tracker.tick()                                   # must not raise
+    tracker.music(-1)
+    with pytest.raises(ValueError, match="unknown pattern field"):
+        tracker.set_music_pattern(0, {"channels": [0, 255, 255, 255], "x": 1})
+    with pytest.raises(ValueError, match="must be a bool"):
+        tracker.set_music_pattern(0, {"channels": [0, 255, 255, 255],
+                                      "loop": 1})
+
+
+def test_music_fade_ms_validated(mixer_ok):
+    """Negative/non-numeric fade_ms raises instead of ramping volume up
+    forever (review finding 3)."""
+    _setup_music()
+    with pytest.raises(ValueError, match="fade_ms"):
+        tracker.music(0, fade_ms=-5)
+    with pytest.raises(ValueError, match="fade_ms"):
+        tracker.music(0, fade_ms="250")
+    assert getattr(state, "music_fade", None) is None
+
+
+def test_music_fade_done_stops_channels(mixer_ok):
+    """At fade completion the pygame music channels are stopped, not
+    just volume-restored (review finding 4: tail note pops back up)."""
+    import pygame
+    _setup_music()
+    tracker.music(0, fade_ms=100)                       # ~6 frames
+    for _ in range(20):
+        tracker.tick()
+    assert state.music_fade is None
+    assert state.music_playing is None
+    for i in range(sfx_data.CHANNELS_PER_PAT):
+        assert not pygame.mixer.Channel(i).get_busy(), \
+            f"music channel {i} still playing after fade-out"
+
+
+def test_restore_clears_stale_music_fade(mixer_ok):
+    """restore() drops a live fade ramp (review finding 9: transient
+    state must not leak across restores)."""
+    from py16 import snapstate
+    _setup_music()
+    tracker.music(0, fade_ms=500)
+    tracker.tick()
+    assert state.music_fade is not None
+    snap = snapstate.capture()
+    snapstate.apply(snap)
+    assert state.music_fade is None

@@ -223,3 +223,29 @@ def test_anims_exported():
     for name in ("anim_set", "anim_frame", "anim", "anim_get", "anim_del"):
         assert name in py16.__all__
         assert callable(getattr(py16, name))
+
+
+# ------------------------------------------------- review fixes (D2 hardening)
+
+def test_restore_skips_non_dict_entries(engine):
+    """Malformed (non-dict) entries are skipped without dropping valid
+    ones (review finding 5: AttributeError used to kill the whole table)."""
+    anims.restore_from_cart({
+        "good": {"frames": [1, 2], "frame_ms": 100, "loop": "loop"},
+        "bad": 5,
+        "bad2": "nope",
+        "bad3": {"frames": [9999], "frame_ms": 100},   # ValueError path
+        "good2": {"frames": [3], "frame_ms": 50, "loop": "once"},
+    })
+    assert set(state.anims) == {"good", "good2"}
+    assert state.anims["good"]["frames"] == [1, 2]
+
+
+def test_anim_set_rejects_non_int_frames(engine):
+    """No silent float/bool truncation (review finding 7)."""
+    with pytest.raises(ValueError, match="frames"):
+        anims.anim_set("a", [1.9])
+    with pytest.raises(ValueError, match="frames"):
+        anims.anim_set("a", [True])
+    with pytest.raises(ValueError, match="frames"):
+        anims.anim_set("a", ["2"])

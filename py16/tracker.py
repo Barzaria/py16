@@ -341,43 +341,107 @@ def sfx(sfx_id, channel=-1):
     _start_sfx_on_channel(ch, sfx_id, is_music=False)
 
 
+_SFX_HEADER_RANGES = {           # field -> (min, max); ints
+    "speed":       (1, 32),
+    "loop_start":  (0, 31),
+    "loop_end":    (0, 32),
+    "attack_ms":   (0, 200),
+    "decay_ms":    (0, 500),
+    "release_ms":  (0, 500),
+}
+_SFX_HEADER_FLOATS = {           # field -> (min, max); numbers
+    "sustain":     (0.0, 1.0),
+    "pulse_width": (0.0, 1.0),
+}
+
+
 def set_sfx_patch(patch_id, patch):
     """Replaces SFX patch `patch_id` (0..63) with `patch` (B3 authoring API).
 
-    `patch` is a dict in make_empty_sfx() shape: 32 note cells of
-    (note, inst, vol, fx) plus speed/ADSR/pulse_width/loop fields.
+    `patch` is a dict in make_empty_sfx() shape: required 'notes' = 32
+    cells of (note, inst, vol, fx); the speed/ADSR/pulse_width/loop
+    fields are optional and default to make_empty_sfx() values. All
+    values are type- and range-checked (same schema mcp.sfx_set
+    enforces) and the stored patch is fully normalized, so
+    tracker.tick() can never KeyError on an installed patch.
     Raises ValueError on bad id or shape. Sandboxed-cart safe.
     """
     if not (0 <= patch_id < sfx_data.NUM_SFX):
         raise ValueError(f"patch_id must be 0..{sfx_data.NUM_SFX - 1}")
-    if not isinstance(patch, dict) or not isinstance(patch.get("notes"), (list, tuple)):
+    if not isinstance(patch, dict):
         raise ValueError("patch must be a dict with a 'notes' list")
+    if not isinstance(patch.get("notes"), (list, tuple)):
+        raise ValueError("patch must be a dict with a 'notes' list")
+    out = sfx_data.make_empty_sfx()
+    for key in patch:
+        if key not in out:
+            raise ValueError(f"unknown patch field {key!r}")
+    for key, (lo, hi) in _SFX_HEADER_RANGES.items():
+        if key in patch:
+            v = patch[key]
+            if isinstance(v, bool) or not isinstance(v, int):
+                raise ValueError(f"{key} must be an int {lo}..{hi}, got {v!r}")
+            if not lo <= v <= hi:
+                raise ValueError(f"{key} must be {lo}..{hi}, got {v}")
+            out[key] = v
+    for key, (lo, hi) in _SFX_HEADER_FLOATS.items():
+        if key in patch:
+            v = patch[key]
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise ValueError(f"{key} must be a number {lo}..{hi}, got {v!r}")
+            if not lo <= v <= hi:
+                raise ValueError(f"{key} must be {lo}..{hi}, got {v}")
+            out[key] = float(v)
     notes = list(patch["notes"])
     if len(notes) != sfx_data.NOTES_PER_SFX:
         raise ValueError(f"patch needs {sfx_data.NOTES_PER_SFX} note cells")
     for cell in notes:
         if not isinstance(cell, (list, tuple)) or len(cell) != 4:
             raise ValueError("each note cell must be (note, inst, vol, fx)")
-        if not all(isinstance(v, int) for v in cell):
+        note, inst, vol, fx = cell
+        if any(isinstance(v, bool) or not isinstance(v, int) for v in cell):
             raise ValueError("note cell values must be ints")
-    state.sfx_patches[patch_id] = dict(patch, notes=notes)
+        if not (0 <= note <= 63 or note == sfx_data.NOTE_EMPTY):
+            raise ValueError(f"note must be 0..63 or NOTE_EMPTY, got {note}")
+        if not (0 <= inst <= sfx_data.INST_SAMPLE_LAST):
+            raise ValueError(
+                f"inst must be 0..{sfx_data.INST_SAMPLE_LAST}, got {inst}")
+        if not (0 <= vol <= 7):
+            raise ValueError(f"vol must be 0..7, got {vol}")
+        if not (0 <= fx <= 7):
+            raise ValueError(f"fx must be 0..7, got {fx}")
+    out["notes"] = [tuple(cell) for cell in notes]
+    state.sfx_patches[patch_id] = out
 
 
 def set_music_pattern(pattern_id, pattern):
     """Replaces music pattern `pattern_id` (0..63): a dict with
-    'channels' = 4 SFX patch ids (0..63 or sfx_data.SFX_EMPTY),
-    'loop', 'stop' (B3 authoring API). Raises ValueError on bad shape."""
+    'channels' = 4 SFX patch ids (0..63 or sfx_data.SFX_EMPTY) and
+    optional 'loop'/'stop' bools (default False; B3 authoring API).
+    The stored pattern is fully normalized, so tracker.tick() can
+    never KeyError on an installed pattern. Raises ValueError on
+    bad shape."""
     if not (0 <= pattern_id < sfx_data.NUM_PATTERNS):
         raise ValueError(f"pattern_id must be 0..{sfx_data.NUM_PATTERNS - 1}")
     if not isinstance(pattern, dict) or not isinstance(pattern.get("channels"), (list, tuple)):
         raise ValueError("pattern must be a dict with a 'channels' list")
+    for key in pattern:
+        if key not in ("channels", "loop", "stop"):
+            raise ValueError(f"unknown pattern field {key!r}")
     channels = list(pattern["channels"])
     if len(channels) != sfx_data.CHANNELS_PER_PAT:
         raise ValueError(f"pattern needs {sfx_data.CHANNELS_PER_PAT} channels")
     for cid in channels:
-        if not isinstance(cid, int) or not (0 <= cid < sfx_data.NUM_SFX or cid == sfx_data.SFX_EMPTY):
+        if isinstance(cid, bool) or not isinstance(cid, int) or not (0 <= cid < sfx_data.NUM_SFX or cid == sfx_data.SFX_EMPTY):
             raise ValueError(f"channel must be an SFX patch id 0..{sfx_data.NUM_SFX - 1} or SFX_EMPTY")
-    state.music_patterns[pattern_id] = dict(pattern, channels=channels)
+    out = sfx_data.make_empty_pattern()
+    out["channels"] = channels
+    for flag in ("loop", "stop"):
+        if flag in pattern:
+            if not isinstance(pattern[flag], bool):
+                raise ValueError(f"{flag} must be a bool, got {pattern[flag]!r}")
+            out[flag] = pattern[flag]
+    state.music_patterns[pattern_id] = out
 
 
 def set_music_track(track_id, track):
@@ -419,7 +483,14 @@ def music(track_id, fade_ms=0):
               that many milliseconds (driven from tick()) and playback
               stops at the end of the fade. music(-1, fade_ms=...) fades
               the running music out instead of stopping at once.
+              Negative or non-numeric values raise ValueError.
     """
+    if fade_ms is not None and fade_ms != 0:
+        if isinstance(fade_ms, bool) or not isinstance(fade_ms, (int, float)) \
+                or fade_ms <= 0:
+            raise ValueError(
+                f"fade_ms must be a number of milliseconds > 0 "
+                f"(or 0/None), got {fade_ms!r}")
     if not state.sound_enabled:
         return
     if fade_ms:
@@ -490,6 +561,7 @@ def tick():
             state.music_fade = None
             state.music_playing = None
             for i in range(sfx_data.CHANNELS_PER_PAT):
+                pygame.mixer.Channel(i).stop()
                 state.audio_channels[i] = None
             _set_music_channel_volume(1.0)
         else:

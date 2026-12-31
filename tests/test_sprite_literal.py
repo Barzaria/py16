@@ -197,3 +197,14 @@ def test_error_bad_colors_map(engine):
 def test_sprite_exported():
     assert "sprite" in py16.__all__
     assert callable(py16.sprite)
+
+
+def test_sprite_rejects_non_int_sid(engine):
+    """No silent float/bool truncation of the sprite id
+    (review finding 7: int() coercion hid sprite(12.9) -> 12)."""
+    with pytest.raises(ValueError, match="sprite id"):
+        py16.sprite(12.9, ("11", "11"))
+    with pytest.raises(ValueError, match="sprite id"):
+        py16.sprite(True, ("11", "11"))
+    with pytest.raises(ValueError, match="sprite id"):
+        py16.sprite("2", ("11", "11"))

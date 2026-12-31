@@ -524,6 +524,7 @@ def apply(snap):
     state.music_patterns = [_enc_pattern(p) for p in tr["music_patterns"]]
     state.music_tracks = [list(t) for t in tr["music_tracks"]]
     state.audio_channels = [_dec_channel(c) for c in tr["audio_channels"]]
+    state.music_fade = None   # transient fade ramp is never captured
     state.music_playing = (None if tr["music_playing"] is None
                            else {"track_id": int(tr["music_playing"]["track_id"]),
                                  "pattern_seq": int(tr["music_playing"]["pattern_seq"])})

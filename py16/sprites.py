@@ -120,9 +120,7 @@ def sprite(sid, grid, colors=None):
     case-insensitive -> 0-15). '.' always keeps the sheet's existing
     pixel. Returns sid (inline use: ``spr(py16.sprite(12, (...)))``).
     """
-    try:
-        sid = int(sid)
-    except (TypeError, ValueError):
+    if isinstance(sid, bool) or not isinstance(sid, int):
         raise ValueError(f"sprite id must be an int 0..1023, got {sid!r}")
     if not 0 <= sid < 1024:
         raise ValueError(f"sprite id must be 0..1023, got {sid}")
