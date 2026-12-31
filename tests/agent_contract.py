@@ -7,7 +7,7 @@ LLM agent would do (this doubles as the docs/agent_api.md transcript
 generator):
 
   1.  MCP handshake: initialize + notifications/initialized + tools/list
-      (19 tools), one tools/call round-trip
+      (20 tools), one tools/call round-trip
   2.  protocol hardening: malformed line -> -32700, unknown method ->
       -32601, server stays alive
   3.  boot pong (examples/wiki/pong.py)
@@ -38,7 +38,9 @@ generator):
       cart_save (.p16 + sheet.png sidecar)
   9.  art pipeline chain: sprite_set + sprite_fill + anim_set ->
       sheet_export_png (re-read: PNG magic + 256x256 IHDR dims)
-  10. state_set() poke, reset() -> frame_count 0
+  10. art_generate chain (fake backend, 2 sprite frames) -> frame +
+      sheet PNGs re-read from disk (PNG magic + IHDR dims)
+  11. state_set() poke, reset() -> frame_count 0
 
 Prints one PASS/FAIL line per check and a summary. Exit code 0 = all
 checks passed. Runs headless anywhere; the python executable is
@@ -63,7 +65,7 @@ PONG = os.path.join(CLONE_ROOT, "examples", "wiki", "pong.py")
 EXPECTED_TOOLS = ("boot", "step", "screenshot", "state_get", "state_set",
                   "input_inject", "reset", "snapshot", "restore",
                   "cart_save", "sfx_set", "music_set", "sfx_render_preview",
-                  "sample_set", "sprite_set", "sprite_fill",
+                  "sample_set", "art_generate", "sprite_set", "sprite_fill",
                   "sheet_import_png", "sheet_export_png", "anim_set")
 
 
@@ -450,6 +452,39 @@ def run_session(c, r, snapdir):
         dims = f"{w}x{h} PNG at {ep.get('path')}"
         sheet_ok = head[:8] == PNG_MAGIC and (w, h) == (256, 256)
     r.check("sheet_export_png writes a 256x256 PNG", sheet_ok, dims)
+
+    # ---------------- art_generate chain (fake backend) ---------------
+    # The SD-art verb through its deterministic CI backend: 2 sprite
+    # frames into a deterministic artifact dir; the written PNGs are
+    # re-read from disk (PNG magic + IHDR dims are header fields,
+    # stdlib-only).
+    ag = _result(c.request("art_generate", {
+        "prompt": "tiny crystal sword", "style": "sprite", "frames": 2,
+        "seed": 7, "out_dir": os.path.join(snapdir, "art_out"),
+        "backend": "fake"}))
+    r.check("art_generate result keys (fake backend)",
+            ag.get("ok") is True and ag.get("model") == "psd16"
+            and ag.get("size") == 16 and len(ag.get("frames") or []) == 2
+            and isinstance(ag.get("sheet"), str)
+            and ag.get("p16img") is None,
+            f"model={ag.get('model')} size={ag.get('size')} "
+            f"frames={len(ag.get('frames') or [])} "
+            f"sheet={os.path.basename(ag.get('sheet') or '')}")
+
+    def _png_dims(path):
+        if not path or not os.path.exists(path):
+            return None
+        with open(path, "rb") as f:
+            head = f.read(24)
+        if head[:8] != PNG_MAGIC:
+            return None
+        return struct.unpack(">II", head[16:24])
+
+    art_dims = [(_png_dims(p), os.path.basename(p or "")) for p
+                in list(ag.get("frames") or []) + [ag.get("sheet")]]
+    r.check("art_generate frame + sheet PNGs re-read (magic + IHDR)",
+            [d for d, _ in art_dims] == [(16, 16), (16, 16), (256, 256)],
+            ", ".join(f"{n}={d}" for d, n in art_dims))
 
     # ---------------- state_set poke + reset ----------------
     sv = _result(c.request("state_set", {"path": "camera.x", "value": 7}))

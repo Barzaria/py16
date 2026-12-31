@@ -299,13 +299,16 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 class McpSession:
     """Live `python -m py16 mcp` subprocess: newline-delimited JSON-RPC
-    2.0 over stdio (same transport as tests/agent_contract.py)."""
+    2.0 over stdio (same transport as tests/agent_contract.py).
+    `extra_env` overrides/extends the child environment (e.g. a
+    dedicated PY16_SD_VENV for the no-silent-fallback probe)."""
 
-    def __init__(self, tmp_path):
+    def __init__(self, tmp_path, extra_env=None):
         env = dict(os.environ,
                    SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
                    PYGAME_HIDE_SUPPORT_PROMPT="1",
                    HOME=str(tmp_path), USERPROFILE=str(tmp_path))
+        env.update(extra_env or {})
         self._errlog = open(tmp_path / "mcp_stderr.log", "w")
         self.proc = subprocess.Popen(
             [sys.executable, "-m", "py16", "mcp"],
@@ -746,3 +749,122 @@ def test_agent_tool_anim_set(mcp_session):
                                          "fps": 0})
     assert err["code"] == -32602 and "fps" in err["message"]
     assert mcp_session.result("ping", {}) == {}
+
+
+# ----------------------------------------------------------------------
+# asset generation (art_generate) against a live `py16 mcp` subprocess.
+# The tool writes file artifacts only (no engine state - it works with
+# no cart booted); every artifact is verified by re-reading it from disk.
+# ----------------------------------------------------------------------
+def test_agent_tool_art_generate(tmp_path, mcp_session):
+    """art_generate (backend 'fake', style 'sprite', frames 2): the
+    pinned result shape with absolute paths; frame PNGs + 256x256
+    sheet.png land in a deterministic art_<8-hex> dir (created on
+    demand); re-invoking the same request returns the SAME paths and
+    overwrites the files in place (no duplicates). style 'icon' adds
+    icon.p16img with the '# P16IMG 32x32' header. Needs no booted
+    cart."""
+    out_dir = tmp_path / "art_root"
+    args = {"prompt": "tiny crystal sword", "style": "sprite",
+            "frames": 2, "seed": 7, "out_dir": str(out_dir),
+            "backend": "fake"}
+    res = mcp_session.result("art_generate", args)
+    assert set(res) == {"ok", "model", "size", "frames", "sheet", "p16img"}
+    assert res["ok"] is True
+    assert res["model"] == "psd16" and res["size"] == 16
+    assert isinstance(res["frames"], list) and len(res["frames"]) == 2
+    assert res["p16img"] is None
+    assert out_dir.is_dir()                    # artifact root created
+    for p in res["frames"]:
+        assert os.path.isabs(p)
+        with open(p, "rb") as f:
+            assert f.read(8) == b"\x89PNG\r\n\x1a\n"
+        img = pygame.image.load(p)
+        assert (img.get_width(), img.get_height()) == (16, 16)
+    assert os.path.isabs(res["sheet"])
+    with open(res["sheet"], "rb") as f:
+        assert f.read(8) == b"\x89PNG\r\n\x1a\n"
+    img = pygame.image.load(res["sheet"])
+    assert (img.get_width(), img.get_height()) == (256, 256)
+    sub = os.path.dirname(res["sheet"])
+    name = os.path.basename(sub)
+    assert name.startswith("art_") and len(name) == 12
+    assert all(c in "0123456789abcdef" for c in name[4:])
+
+    # deterministic dir: re-invoking the request returns the SAME
+    # paths and overwrites the files (no duplicated artifacts)
+    res2 = mcp_session.result("art_generate", args)
+    assert res2 == res
+    assert sorted(os.listdir(sub)) == ["frame_00.png", "frame_01.png",
+                                       "sheet.png"]
+
+    # style 'icon': the .p16img artifact with its 32x32 header line
+    res = mcp_session.result("art_generate", {
+        "prompt": "red potion", "style": "icon", "frames": 1, "seed": 3,
+        "out_dir": str(out_dir), "backend": "fake"})
+    assert set(res) == {"ok", "model", "size", "frames", "sheet", "p16img"}
+    assert res["p16img"] is not None and os.path.isabs(res["p16img"])
+    with open(res["p16img"]) as f:
+        assert f.readline().rstrip("\n") == "# P16IMG 32x32"
+    sub = os.path.dirname(res["p16img"])
+    assert sorted(os.listdir(sub)) == ["frame_00.png", "icon.p16img",
+                                       "sheet.png"]
+    assert mcp_session.result("ping", {}) == {}
+
+
+def test_agent_tool_art_generate_validation(tmp_path, mcp_session):
+    """art_generate validation: bad style / frames 0 / frames 33 /
+    empty prompt / bad backend are -32602 JSON-RPC errors (the server
+    keeps serving afterwards); an uncreatable out_dir is a -32000 app
+    error carrying the message."""
+    base = {"prompt": "crates", "style": "sprite", "frames": 1, "seed": 0,
+            "out_dir": str(tmp_path / "art"), "backend": "fake"}
+
+    def bad(**over):
+        return mcp_session.error("art_generate", dict(base, **over))
+
+    err = bad(style="portrait")
+    assert err["code"] == -32602 and "style" in err["message"]
+    err = bad(frames=0)
+    assert err["code"] == -32602
+    err = bad(frames=33)
+    assert err["code"] == -32602
+    err = bad(prompt="")
+    assert err["code"] == -32602 and "prompt" in err["message"]
+    err = bad(backend="real")
+    assert err["code"] == -32602 and "backend" in err["message"]
+    # type errors share the same code
+    err = bad(seed="x")
+    assert err["code"] == -32602
+    err = bad(frames=True)                      # bool is not an int here
+    assert err["code"] == -32602
+    err = bad(out_dir=42)
+    assert err["code"] == -32602
+    # app error: the artifact root cannot be created
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory")
+    err = bad(out_dir=str(blocker / "art"))
+    assert err["code"] == -32000 and "cannot write" in err["message"]
+    assert mcp_session.result("ping", {}) == {}
+
+
+def test_agent_tool_art_generate_no_silent_fallback(tmp_path):
+    """art_generate never falls back silently to fake art: with
+    PY16_SD_VENV=/nonexistent (a dedicated McpSession with that env
+    override - the shared fixture session cannot inject env) both
+    backend 'subprocess' and backend 'auto' return -32000 naming
+    PY16_SD_VENV / PY16_SD_DRIVER, and no artifacts appear."""
+    s = McpSession(tmp_path, {"PY16_SD_VENV": "/nonexistent"})
+    try:
+        for backend in ("subprocess", "auto"):
+            err = s.error("art_generate", {
+                "prompt": "a wizard", "style": "sprite", "frames": 1,
+                "seed": 0, "backend": backend})
+            assert err["code"] == -32000, err
+            assert ("PY16_SD_VENV" in err["message"]
+                    or "PY16_SD_DRIVER" in err["message"]), err["message"]
+        # the refusal happens before any artifact dir is created
+        assert not (tmp_path / ".py16").exists()
+        assert s.result("ping", {}) == {}
+    finally:
+        s.close()

@@ -23,6 +23,9 @@ Two layers on one single-threaded stdio loop (newline-delimited JSON-RPC
    - ``music_set(kind, id, data)`` write a music pattern or track
    - ``sfx_render_preview(patch_id, path)`` patch -> WAV (mixer-free)
    - ``sample_set(slot, path)``   load a .ogg/.wav sample (slot 0..15)
+   - ``art_generate(prompt, style="sprite", frames=1, seed=0,
+     out_dir=None, backend="auto")``  SD art -> frames + sheet +
+     .p16img (py16.artgen)
    - ``sprite_set(sprite_id, grid, colors=None)`` paint a cel from a grid literal
    - ``sprite_fill(sprite_id, color_index=0)`` fill an 8x8 cel, one palette color
    - ``sheet_import_png(path, quantize=True)`` quantize a PNG into the sheet
@@ -30,7 +33,7 @@ Two layers on one single-threaded stdio loop (newline-delimited JSON-RPC
    - ``anim_set(name, frames, fps=8, loop="loop")`` define a named animation
 
 2. **MCP protocol layer** so real MCP clients can connect over stdio:
-   ``initialize``, ``tools/list`` (the 19 methods above as tools with
+   ``initialize``, ``tools/list`` (the 20 methods above as tools with
    inputSchema), ``tools/call`` (dispatches to the same functions),
    ``notifications/initialized`` (accepted silently), ``ping``.
 
@@ -1138,6 +1141,109 @@ def sample_set(slot, path):
 
 
 # ----------------------------------------------------------------------
+# asset generation (local SD art via py16.artgen -> file artifacts)
+# ----------------------------------------------------------------------
+def art_generate(prompt, style="sprite", frames=1, seed=0, out_dir=None,
+                 backend="auto"):
+    """Generate stable-diffusion art at the sprite-sheet seam through
+    the artgen pipeline (bg-removal -> grid-snap -> quantize).
+
+    `style` is "sprite" (16x16 psd16 props), "hero" (64x64 sdxl) or
+    "icon" (psd16, 32x32 .p16img); `frames` 1..32 renders a
+    reproducible batch (frame i derives from seed+i); `seed` is any
+    integer. `backend` is "fake" (deterministic placeholder art for
+    CI/smoke), "subprocess" (scripts/art_sd_driver.py in the
+    PY16_SD_VENV venv) or "auto" (subprocess when available, else a
+    loud error naming PY16_SD_VENV/PY16_SD_DRIVER - never a silent
+    fallback to fake art). Artifacts land in a deterministic
+    art_<8-hex> subdirectory of `out_dir` (default ~/.py16/art/; the
+    sha256 covers prompt|style|frames|seed, re-runs overwrite):
+    frame_%02d.png candidates (0-based), sheet.png (256x256, cels
+    row-major from slot 0) and, for style "icon", icon.p16img.
+    Returns {"ok", "model", "size", "frames", "sheet", "p16img"} with
+    absolute paths (p16img null except for "icon"). Writes files only -
+    no engine state, works without a booted cart."""
+    import hashlib
+
+    from py16 import artgen
+
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise McpError("art_generate: prompt must be a non-empty string",
+                       INVALID_PARAMS)
+    if not isinstance(style, str) or style not in artgen.STYLES:
+        raise McpError("art_generate: style must be one of: "
+                       + ", ".join(sorted(artgen.STYLES)), INVALID_PARAMS)
+    frames = _want_int("art_generate", "frames", frames, 1, 32)
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise McpError(f"art_generate: seed must be an integer, got "
+                       f"{type(seed).__name__}", INVALID_PARAMS)
+    if out_dir is not None and (not isinstance(out_dir, str)
+                                or not out_dir.strip()):
+        raise McpError("art_generate: out_dir must be a non-empty string "
+                       "or null", INVALID_PARAMS)
+    if not isinstance(backend, str) or \
+            backend not in ("auto", "fake", "subprocess"):
+        raise McpError('art_generate: backend must be "auto", "fake" or '
+                       '"subprocess"', INVALID_PARAMS)
+
+    if backend == "fake":
+        be = artgen.FakeBackend()
+    else:
+        be = artgen.SubprocessBackend()
+        if not be.available():
+            # docs/agent_api.md policy: fail loudly, never a silent
+            # fallback to fake art - agents must know when they got
+            # no real art.
+            raise McpError(
+                "art_generate: SD backend unavailable - set PY16_SD_VENV "
+                "(the Stable Diffusion venv) and PY16_SD_DRIVER "
+                "(scripts/art_sd_driver.py); 'auto' never silently falls "
+                "back to fake art: agents must know when they got no "
+                "real art")
+
+    spec = artgen.STYLES[style]
+    model, size = spec["model"], spec["size"]
+    request = {"model": model, "prompt": prompt, "negative": "",
+               "width": size, "height": size, "frames": frames,
+               "seed": seed, "steps": 32, "cfg": 1.5, "anchor": "none"}
+    root = (os.path.abspath(os.path.expanduser(out_dir))
+            if out_dir is not None
+            else os.path.abspath(os.path.expanduser("~/.py16/art")))
+    tag = hashlib.sha256(
+        f"{prompt}|{style}|{frames}|{seed}".encode("utf-8")).hexdigest()[:8]
+    sub = os.path.join(root, f"art_{tag}")
+    try:
+        os.makedirs(sub, exist_ok=True)
+    except OSError as e:
+        raise McpError(f"art_generate: cannot write {sub!r}: {e}")
+    try:
+        cand = artgen.generate(request, backend=be)
+    except McpError:
+        raise
+    except Exception as e:
+        raise McpError(f"art_generate: generation failed: {e}")
+    frame_paths = []
+    sheet_path = os.path.join(sub, "sheet.png")
+    icon_path = None
+    try:
+        for i, img in enumerate(cand):
+            fp = os.path.join(sub, "frame_%02d.png" % i)
+            img.save(fp)
+            frame_paths.append(fp)
+        artgen.write_sheet_png(cand, sheet_path, sprite_start=0)
+        if style == "icon":
+            icon_path = os.path.join(sub, "icon.p16img")
+            artgen.write_p16img(cand[0], icon_path)
+    except McpError:
+        raise
+    except Exception as e:
+        raise McpError(f"art_generate: cannot write {sub!r}: {e}")
+    return {"ok": True, "model": model, "size": size,
+            "frames": frame_paths, "sheet": sheet_path,
+            "p16img": icon_path}
+
+
+# ----------------------------------------------------------------------
 # art pipeline tools (sprite literals, sheet PNG I/O, named anims)
 # ----------------------------------------------------------------------
 def _ensure_art_tables():
@@ -1391,6 +1497,37 @@ def _tool_specs():
                             "path": {"type": "string",
                                      "description": "source .ogg/.wav file"}},
              "required": ["slot", "path"]}},
+        {"name": "art_generate",
+         "description": "Generate local stable-diffusion art at the "
+                        "sprite-sheet seam (py16.artgen: bg-removal -> "
+                        "grid-snap -> quantize). Artifacts land in a "
+                        "deterministic art_<8-hex> dir under out_dir "
+                        "(default ~/.py16/art/): frame PNGs + 256x256 "
+                        "sheet.png (cels row-major from slot 0) + "
+                        "icon.p16img for style 'icon'. backend 'fake' = "
+                        "deterministic placeholder art (CI/smoke); "
+                        "'auto' fails loudly (never a silent fallback "
+                        "to fake art) when no SD backend is present.",
+         "inputSchema": {
+             "type": "object",
+             "properties": {
+                 "prompt": {"type": "string",
+                            "description": "what to draw (non-empty)"},
+                 "style": {"type": "string",
+                           "enum": ["sprite", "hero", "icon"],
+                           "default": "sprite"},
+                 "frames": {"type": "integer", "default": 1,
+                            "minimum": 1, "maximum": 32},
+                 "seed": {"type": "integer", "default": 0,
+                          "description": "batch seed (frame i uses "
+                                        "seed+i)"},
+                 "out_dir": {"type": "string",
+                             "description": "artifact root (default "
+                                            "~/.py16/art/)"},
+                 "backend": {"type": "string",
+                             "enum": ["auto", "fake", "subprocess"],
+                             "default": "auto"}},
+             "required": ["prompt"]}},
         {"name": "sprite_set",
          "description": "Paint a sprite cel from a character-grid literal "
                         "(sprites.sprite): grid = array of equal-length row "
@@ -1485,6 +1622,7 @@ _METHODS = {
     "music_set": music_set,
     "sfx_render_preview": sfx_render_preview,
     "sample_set": sample_set,
+    "art_generate": art_generate,
     "sprite_set": sprite_set,
     "sprite_fill": sprite_fill,
     "sheet_import_png": sheet_import_png,
