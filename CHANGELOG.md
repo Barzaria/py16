@@ -9,6 +9,16 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **SD-server interoperability**: `py16 art sd --server http://host:8188`
+  (or `PY16_SD_SERVER`) generates through the user's own Stable Diffusion
+  server — ComfyUI or AUTOMATIC1111-family (A1111, SD.Next, Forge) —
+  auto-detected, auto-checkpoint, no models or venv downloaded for py16.
+  Full feature parity at the same seams: txt2img, img2img identity
+  anchoring, and `anchor: "pose"` via the server's ControlNet+openpose
+  (server-side preprocessing when its nodes exist, bring-your-own-skeleton
+  fallback otherwise). The bundled local driver and fake backend remain
+  first-class equals; `py16 art sd --check` reports all three paths and
+  how to enable each. API failures name the server URL and endpoint.
 - **Pose anchor (`anchor: "pose"`)**: the documented ControlNet+IP-Adapter
   upgrade seam is real. Frame 0 = txt2img; frame *i*>0 = ControlNet
   OpenPose conditioned on a DWPose skeleton extracted from
@@ -17,6 +27,11 @@ and this project follows [Semantic Versioning](https://semver.org/).
   reproducible (frame *i* = seed+*i*, run-twice byte-identical).
   Models (all Apache-2.0, provenance in `docs/art_sd_models.md`):
   xinsir/controlnet-openpose-sdxl-1.0, h94/IP-Adapter, DWPose weights.
+- **Boundary flattening for generated art**: the sdxl downscale is now
+  median-smoothed, majority-vote block-merged, and color-clustered
+  (≤8 tones) instead of nearest-neighbor — dither stipple and
+  glyph-like decoration no longer survive into the palette quantizer,
+  so sprites come out as flat pixel-art regions.
 
 - **Art-pipeline Phase 3: the SD bridge.** `py16 art sd` CLI generates
   real art locally: `pixel-sprite-diffusion` (MIT, native 16x16 props)

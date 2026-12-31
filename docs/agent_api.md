@@ -219,9 +219,10 @@ raw backend output) and `sheet` is the 256×256 sheet PNG ready for
 `sheet_import_png` (cels laid row-major from slot 0). `backend: "fake"`
 returns deterministic placeholder art (CI/smoke; no GPU). `backend:
 "subprocess"` forces the real diffusion backend. `backend: "auto"`
-fails loudly with the missing-venv message when no diffusion
-backend is present — never a silent fallback: agents must know when
-they got no real art. Artifacts land in `~/.py16/art/` (or `out_dir`)
+(prefers a configured SD server — `PY16_SD_SERVER` — then the
+subprocess driver) fails loudly with the missing-venv message when no
+diffusion backend is present — never a silent fallback: agents must
+know when they got no real art. Artifacts land in `~/.py16/art/` (or `out_dir`)
 in a deterministic per-request subdirectory (`art_<16-hex>`; re-runs
 overwrite): `frame_%02d.png` candidates, `sheet.png` (cels row-major
 from slot 0 — feed to `sheet_import_png`), and `icon.p16img` for
