@@ -259,6 +259,74 @@ def clean_old_frames(outdir):
             log(f"removed stale {name}")
 
 
+def majority_downscale(img, w, h, max_colors=8):
+    """Block-merge img down to w x h: each source block becomes its
+    dominant color, with near-identical colors (the pixel LoRA's dither
+    stipple) counted together. This flattens the noise at the boundary
+    instead of preserving it the way nearest-neighbor does, so the
+    engine's palette quantizer receives flat regions rather than
+    texture. A 3px median pre-pass removes spurious micro-detail (the
+    LoRA draws glyph-like decoration around subjects) without touching
+    real pixel-art blocks. Non-integer scales fall back to
+    nearest-neighbor."""
+    import numpy as np
+    from PIL import Image, ImageFilter
+
+    src_img = img.convert("RGB")
+    sh, sw = src_img.size[1], src_img.size[0]
+    if sw < w or sh < h:
+        return src_img.resize((w, h), Image.NEAREST)   # upscaling: NN is right
+    if sw % w or sh % h:
+        return src_img.resize((w, h), Image.NEAREST)   # non-integer block grid
+    bx, by = sw // w, sh // h
+    if bx >= 4 and by >= 4:
+        src_img = src_img.filter(ImageFilter.MedianFilter(3))
+    src = np.asarray(src_img, dtype=np.int32)
+    blocks = src.reshape(h, by, w, bx, 3)
+    out = np.empty((h, w, 3), dtype=np.uint8)
+    for j in range(h):
+        for i in range(w):
+            blk = blocks[j, :, i, :, :].reshape(-1, 3)
+            keys = ((blk >> 5) * np.array([64, 8, 1])).sum(axis=1)
+            vals, counts = np.unique(keys, return_counts=True)
+            win = keys == vals[counts.argmax()]
+            out[j, i] = blk[win].mean(axis=0).round().astype(np.uint8)
+    return _merge_colors(Image.fromarray(out, "RGB"), max_colors)
+
+
+def _merge_colors(img, max_colors=8):
+    """Greedily merge the closest color pairs until <= max_colors remain.
+    Collapses the anti-alias fringe tones block-merge leaves along
+    silhouettes (the 'color clustering before palette mapping' step).
+    Weighted by pixel count so dominant tones win."""
+    import numpy as np
+    from PIL import Image
+
+    arr = np.asarray(img.convert("RGB"), dtype=np.int32)
+    flat = arr.reshape(-1, 3)
+    colors, counts = np.unique(flat, axis=0, return_counts=True)
+    while len(colors) > max_colors:
+        best = None
+        for a in range(len(colors)):
+            for b in range(a + 1, len(colors)):
+                d = int(((colors[a] - colors[b]) ** 2).sum())
+                if best is None or d < best[0]:
+                    best = (d, a, b)
+        _, a, b = best
+        wa, wb = counts[a], counts[b]
+        merged = (colors[a] * wa + colors[b] * wb) / (wa + wb)
+        colors[a] = merged.round().astype(np.int32)
+        counts[a] = wa + wb
+        colors = np.delete(colors, b, axis=0)
+        counts = np.delete(counts, b)
+    # remap every pixel to its nearest surviving color
+    out = np.empty_like(flat)
+    for idx, c in enumerate(flat):
+        d = ((colors - c) ** 2).sum(axis=1)
+        out[idx] = colors[d.argmin()]
+    return Image.fromarray(out.reshape(arr.shape).astype(np.uint8), "RGB")
+
+
 def save_frame(img, outdir, i):
     """Save one RGB PNG as frame_<i:03d>.png; return its absolute path."""
     path = outdir / f"frame_{i:03d}.png"
@@ -633,7 +701,7 @@ def generate_sdxl(req, models_dir, outdir):
                 anchor_img = out
 
         if out.size != (req["width"], req["height"]):
-            out = out.resize((req["width"], req["height"]), Image.NEAREST)
+            out = majority_downscale(out, req["width"], req["height"])
         paths.append(save_frame(out, outdir, i))
     return paths
 
