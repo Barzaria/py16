@@ -9,6 +9,15 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Pose anchor (`anchor: "pose"`)**: the documented ControlNet+IP-Adapter
+  upgrade seam is real. Frame 0 = txt2img; frame *i*>0 = ControlNet
+  OpenPose conditioned on a DWPose skeleton extracted from
+  `driving[min(i, len-1)]`, with IP-Adapter identity anchoring to
+  frame 0. `py16 art sd --anchor pose --driving IMG [IMG...]`;
+  reproducible (frame *i* = seed+*i*, run-twice byte-identical).
+  Models (all Apache-2.0, provenance in `docs/art_sd_models.md`):
+  xinsir/controlnet-openpose-sdxl-1.0, h94/IP-Adapter, DWPose weights.
+
 - **Art-pipeline Phase 3: the SD bridge.** `py16 art sd` CLI generates
   real art locally: `pixel-sprite-diffusion` (MIT, native 16x16 props)
   or SDXL + `pixel-art-xl` LoRA (64x64 characters) through a diffusion

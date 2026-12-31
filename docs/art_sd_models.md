@@ -76,6 +76,9 @@ automatically falls back to that directory. (As of the verification run,
 | pixel-art-xl (SDXL LoRA) | **CreativeML Open RAIL++-M** (inherited from the SDXL base it declares) | <https://huggingface.co/nerijs/pixel-art-xl> (card `license: creativeml-openrail-m`); text: <https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/blob/main/LICENSE.md> | ✅ Outputs are commercially usable per RAIL++-M; use restrictions (Attachment A: no illegal/harmful uses) bind use of the model itself. |
 | Pony V6 XL base checkpoint | User's local library copy (SDXL lineage) | Local file, see 1c | ⚠️ Not redistributed by this pipeline; check the original listing's terms before redistributing the checkpoint or claiming output rights beyond your local use. |
 | sdxl fallback snapshot `stabilityai/stable-diffusion-xl-base-1.0` (not downloaded) | CreativeML Open RAIL++-M | <https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/blob/main/LICENSE.md> | ✅ Same as pixel-art-xl row. |
+| ControlNet OpenPose SDXL (`xinsir/controlnet-openpose-sdxl-1.0`) | **Apache-2.0** | <https://huggingface.co/xinsir/controlnet-openpose-sdxl-1.0> (card `license: apache-2.0`, verified from the downloaded README 2026-12-31) | ✅ Permissive; keep the Apache notice. Used only for the `anchor: "pose"` mode. |
+| IP-Adapter SDXL (`h94/IP-Adapter`, `ip-adapter-plus_sdxl_vit-h.safetensors` + `ip-adapter-plus-face_sdxl_vit-h.safetensors` + `models/image_encoder`) | **Apache-2.0** | <https://huggingface.co/h94/IP-Adapter> (card `license: apache-2.0`, verified from the downloaded README 2026-12-31) | ✅ Permissive. Note: NOT MIT as commonly assumed — the card declares Apache-2.0. Identity-anchoring reference for `anchor: "pose"`. |
+| DWPose preprocessor weights (`yzd-v/DWPose`: `dw-ll_ucoco_384.onnx`, `yolox_l.onnx`) | **Apache-2.0** | <https://huggingface.co/yzd-v/DWPose> (card `license: apache-2.0`, verified from the downloaded README 2026-12-31) | ✅ Permissive. Pose extraction only (no output rights). |
 
 ### ⚠️ Swap caution — Civitai #277680 "Pixel Art Diffusion XL – Sprite Shaper"
 
@@ -208,3 +211,31 @@ stderr: psd16: note: 'negative' prompt is ignored (runtime has none)
         psd16: frame 1 seed 43 -> frame_001.png
 ```
 Error path (missing `seed` key): `{"ok": false, "error": "ValueError: request missing key(s): seed"}` exit=1.
+
+### 7.6 anchor "pose" (ControlNet OpenPose + IP-Adapter + DWPose) — verified 2026-12-31
+
+All on RTX 4070 12 GB (fp16; VAE slicing/tiling + `expandable_segments` as in
+§7.4 — the pose stack (SDXL + ControlNet + IP-Adapter, image encoder kept on
+CPU) fits with the same settings).
+
+- **Determinism** — sdxl `anchor: "pose"`, frames=2, seed=7,
+  `driving=[d0, d1]`, run twice: byte-identical both frames
+  (`6ab7b331…` frame 0, `f017f261…` frame 1).
+- **Real e2e** — driving images = two generated figures with DWPose-detectable
+  bodies (`dg12`: 1 pose, `tp33`: 2 poses); output frames differ visibly
+  (different pose conditioning), 64x64, distinct pixel content.
+- **Error paths** — `anchor:"pose"` without `driving`:
+  `{"ok": false, "error": "... requires request key 'driving' ..."}` exit 1;
+  driving image with no detectable body (flat-color PNG):
+  `{"ok": false, "error": "RuntimeError: no pose detected in /tmp/flat.png"}`
+  exit 1 (naming the file). A `frames=1` request never consumes driving
+  (frame 0 is txt2img) — no-pose errors only apply to driving images that
+  are actually used.
+- **One-entry driving list** repeats for every frame (contract rule).
+- **Backward compat** — `anchor: "img2img"` unchanged and green.
+
+Detection hit-rate caveat (honesty ceiling §6, pose edition): DWPose on the
+LoRA's big-pixel output is flaky at 512² (1-2 bodies detected per 5 candidates
+in the probe runs). Driving images should be realistic/clean figure renders —
+the pixel look is for the OUTPUT, not the driving input. controlnet_aux
+variant in use: `custom_controlnet_aux` (ComfyUI impact-pack ecosystem).
