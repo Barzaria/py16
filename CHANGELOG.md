@@ -9,6 +9,17 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Art-pipeline Phase 3: the SD bridge.** `py16 art sd` CLI generates
+  real art locally: `pixel-sprite-diffusion` (MIT, native 16x16 props)
+  or SDXL + `pixel-art-xl` LoRA (64x64 characters) through a diffusion
+  subprocess (`scripts/art_sd_driver.py`, env `PY16_SD_VENV`), then a
+  deterministic post-process in fixed order — background removal →
+  grid snap → palette quantize — landing palette-exact at the existing
+  seams: `sheet.png`, `.p16img`, `.p16canvas`, or a data-first `.p16`
+  cart with an `anims` walk-cycle entry. Frame batches are reproducible
+  (frame *i* = seed+*i*; SDXL identity anchoring via img2img). Pipeline
+  lives in `py16.artgen` (`FakeBackend` for CI); models + licenses in
+  `docs/art_sd_models.md`.
 - **Art-pipeline: agent-integrated asset authoring** (branch `art-pipeline`).
   Cart API: `sprite()` string-literal sprite painting; named animations
   (`anim_set`/`anim_frame`/`anim`/`anim_get`/`anim_del`, stored in the
