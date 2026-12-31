@@ -9,6 +9,8 @@ Behavior:
                            --headless --frames N --screenshot OUT.png
                            --quiet --seed N --hash --hashes
   py16 mcp              -> JSON-RPC 2.0 / MCP server over stdio (agents)
+  py16 art sd [opts]    -> deterministic art-generation pipeline
+                           (py16.artgen; --backend fake|subprocess|auto)
   py16 --cleanup-cache  -> cleans the PDF cover cache
   py16 --cache-stats    -> shows cache stats
 """
@@ -203,6 +205,167 @@ def _cmd_run(argv):
     return 0
 
 
+def _cmd_art_sd(argv):
+    """Art-generation pipeline: `py16 art sd --prompt ... [opts]`.
+
+    Builds a py16.artgen request from the flags (style sets defaults,
+    explicit flags win), runs generate() through the chosen backend
+    and writes the output per --out-format. Prints one JSON summary
+    line on stdout: {'ok': true, 'frames': N, 'paths': {...},
+    'anim': name-or-null}. Exit codes: 0 ok, 1 backend/driver error,
+    2 usage error.
+    """
+    import argparse
+    import json
+
+    # Never open a window (write_cart touches pygame).
+    os.environ["SDL_VIDEODRIVER"] = "dummy"
+    os.environ["SDL_AUDIODRIVER"] = "dummy"
+    os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+
+    p = argparse.ArgumentParser(
+        prog="py16 art sd",
+        description="Deterministic art generation (sprite sheets, "
+                    ".p16img, .p16canvas, .p16 carts).")
+    p.add_argument("--prompt", required=True,
+                   help="generation prompt")
+    p.add_argument("--style", choices=("sprite", "hero", "icon"),
+                   default="sprite",
+                   help="preset defaults (explicit flags win)")
+    p.add_argument("--model", choices=("psd16", "sdxl", "fake"),
+                   default=None,
+                   help="model (default: from style)")
+    p.add_argument("--size", type=int, default=None, metavar="N",
+                   help="frame size in pixels (default: from style)")
+    p.add_argument("--frames", type=int, default=1,
+                   help="number of frames to generate (default 1)")
+    p.add_argument("--fps", type=float, default=8,
+                   help="animation speed for cart output (default 8)")
+    p.add_argument("--seed", type=int, default=0,
+                   help="generation seed (default 0)")
+    p.add_argument("--steps", type=int, default=32,
+                   help="sampling steps (default 32)")
+    p.add_argument("--cfg", type=float, default=1.5,
+                   help="CFG scale (default 1.5)")
+    p.add_argument("--negative", default="",
+                   help="negative prompt (default '')")
+    p.add_argument("--anchor", choices=("none", "img2img"),
+                   default="none",
+                   help="anchoring mode (default none)")
+    p.add_argument("--keep-bg", action="store_true",
+                   help="skip background removal (keep opaque RGB)")
+    p.add_argument("--out", default="out.png", metavar="PATH",
+                   help="output file for sheet/p16img/p16canvas "
+                        "(default out.png)")
+    p.add_argument("--out-format",
+                   choices=("sheet", "p16img", "p16canvas", "cart"),
+                   default=None,
+                   help="output format (default: p16img for --style "
+                        "icon, else sheet)")
+    p.add_argument("--cart-out", default=None, metavar="PATH",
+                   help="also write a .p16 cart here "
+                        "(default game.p16 when --out-format cart)")
+    p.add_argument("--anim", default=None, metavar="NAME",
+                   help="cart animation name (default 'walk' when "
+                        "frames>1 and a cart is written)")
+    p.add_argument("--backend", choices=("auto", "fake", "subprocess"),
+                   default="auto",
+                   help="fake = FakeBackend; subprocess = SD driver; "
+                        "auto = subprocess when venv+driver exist, "
+                        "else fail (never silently fakes)")
+    a = p.parse_args(argv)
+
+    from py16 import artgen
+
+    style = artgen.STYLES[a.style]
+    model = a.model or style["model"]
+    size = a.size if a.size is not None else style["size"]
+    out_format = (a.out_format or style.get("out_format")
+                  or ("p16img" if a.style == "icon" else "sheet"))
+
+    if a.frames < 1:
+        print("py16 art sd: --frames must be >= 1", file=sys.stderr)
+        return 2
+    if a.steps < 1:
+        print("py16 art sd: --steps must be >= 1", file=sys.stderr)
+        return 2
+    if not a.fps > 0:
+        print("py16 art sd: --fps must be > 0", file=sys.stderr)
+        return 2
+    if not 1 <= size <= 256:
+        print("py16 art sd: --size must be 1..256", file=sys.stderr)
+        return 2
+    if out_format in ("sheet", "cart") and size % 8:
+        print("py16 art sd: --size must be a multiple of 8 for "
+              "sheet/cart output", file=sys.stderr)
+        return 2
+
+    # ---- backend: no silent fallback to fake art ----
+    if a.backend == "fake":
+        backend = artgen.FakeBackend()
+    else:
+        probe = artgen.SubprocessBackend()
+        if a.backend == "subprocess" or probe.available():
+            backend = probe
+        else:
+            print(
+                "py16 art sd: no Stable Diffusion backend available - "
+                f"PY16_SD_VENV={probe.venv!r} (needs bin/python) and "
+                f"PY16_SD_DRIVER={probe.driver!r} must exist. Refusing "
+                "to fall back to fake art; pass --backend fake "
+                "explicitly if that is what you want.",
+                file=sys.stderr)
+            return 1
+
+    request = {
+        "model": model, "prompt": a.prompt, "negative": a.negative,
+        "width": size, "height": size, "frames": a.frames,
+        "seed": a.seed, "steps": a.steps, "cfg": a.cfg,
+        "anchor": a.anchor,
+    }
+
+    write_cart = (out_format == "cart") or (a.cart_out is not None)
+    anim = a.anim if a.anim else ("walk" if write_cart and a.frames > 1
+                                  else None)
+
+    try:
+        frames = artgen.generate(request, backend=backend,
+                                 keep_bg=a.keep_bg)
+        paths = {}
+        if out_format == "sheet":
+            artgen.write_sheet_png(frames, a.out, size=size)
+            paths["out"] = os.path.abspath(a.out)
+        elif out_format == "p16img":
+            artgen.write_p16img(frames[0], a.out)
+            paths["out"] = os.path.abspath(a.out)
+        elif out_format == "p16canvas":
+            artgen.write_p16canvas(frames[0], a.out)
+            paths["out"] = os.path.abspath(a.out)
+        if write_cart:
+            from py16 import cart as cart_mod
+            cart_path = a.cart_out or "game.p16"
+            artgen.write_cart(frames, cart_path, anim_name=anim,
+                              fps=a.fps, size=size)
+            paths["cart"] = os.path.abspath(cart_path)
+            paths["sheet"] = os.path.abspath(
+                cart_mod.sheet_sidecar_path(cart_path))
+    except (RuntimeError, ValueError) as e:
+        print(f"py16 art sd: {e}", file=sys.stderr)
+        return 1
+
+    print(json.dumps({"ok": True, "frames": len(frames),
+                      "paths": paths, "anim": anim}))
+    return 0
+
+
+def _cmd_art(argv):
+    if argv and argv[0] == "sd":
+        return _cmd_art_sd(argv[1:])
+    print("usage: py16 art sd [options] (art subcommands: sd)",
+          file=sys.stderr)
+    return 2
+
+
 def main():
     args = sys.argv[1:]
 
@@ -216,6 +379,8 @@ def main():
         sys.exit(0)
     if args and args[0] == "run":
         sys.exit(_cmd_run(args[1:]))
+    if args and args[0] == "art":
+        sys.exit(_cmd_art(args[1:]))
     if args and args[0] == "mcp":
         from py16 import mcp
         sys.exit(mcp.main(args[1:]))
