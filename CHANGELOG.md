@@ -29,6 +29,13 @@ and this project follows [Semantic Versioning](https://semver.org/).
 - `docs/modding.md` claimed sample PCM "stays beside the cart"; samples
   have always been base64-embedded in the `.p16` JSON.
 
+### Known differences
+
+- `sfx_write_wav`/`render_sfx_pcm` previews use unrounded pitch and cell
+  durations, while live playback rounds through its sound cache (2 Hz /
+  5 ms). A preview WAV can differ from what is audibly played by that
+  much — pre-existing cache behavior, unchanged.
+
 ## [1.2.1] - 2026-12-27
 
 Includes everything from 1.2, which was only available on GitHub.
