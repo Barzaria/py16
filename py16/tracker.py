@@ -14,10 +14,11 @@ Effekte werden tickweise processes (frame-genau bei 60 FPS):
 """
 
 import math
+import wave
 import pygame
 
 from . import state, sfx_data
-from .audio import (_build_sound, WAVE_SQUARE, WAVE_TRIANGLE,
+from .audio import (_build_sound, _render_pcm, WAVE_SQUARE, WAVE_TRIANGLE,
                     WAVE_SAW, WAVE_NOISE)
 
 # ----------------------------------------------------------------------
@@ -38,6 +39,8 @@ def init_tracker_state():
 
         # Current Music-Wiedergabe
         state.music_playing = None      # dict: track, pattern_idx, ...
+        # Optional music fade-out (dict or None, see music())
+        state.music_fade = None
         # Cache for kurze Note-Sounds
         state.note_sound_cache = {}
 
@@ -242,6 +245,86 @@ def _apply_effect(channel_idx):
             _play_note_on_channel(channel_idx, cur_freq, inst, cur_vol, tick_ms * 2, patch=sfx, note_num=note)
 
 # ----------------------------------------------------------------------
+# PCM-RENDERING / WAV-EXPORT (mixer-free)
+# ----------------------------------------------------------------------
+
+def _cell_frame_count(speed):
+    """PCM samples per note cell at 44100 Hz (tracker timing: `speed`
+    60-FPS frames -> duration_ms, same truncation as note playback)."""
+    dur_ms = int(speed * (1000 / 60))
+    return max(1, int(44100 * (dur_ms / 1000.0)))
+
+def _render_sample_cell(note, inst, n_bytes):
+    """Renders one sample-instrument cell: the slot PCM resampled to the
+    cell's note, windowed to the cell length (truncate / zero-pad)."""
+    from . import samples
+    samples.init_state()
+    sd = state.samples[sfx_data.instrument_to_sample_slot(inst)]
+    if not sd["_pcm"]:
+        return b"\x00" * n_bytes
+    semitones = note - sd["base_note"]
+    ratio = 2.0 ** (semitones / 12.0)
+    raw = samples._resample_to_bytes(sd["_pcm"], ratio)
+    take = min(n_bytes, len(raw))
+    return raw[:take] + b"\x00" * (n_bytes - take)
+
+def render_sfx_pcm(patch, frames=None):
+    """Renders an SFX patch to raw mono s16le PCM (44100 Hz) and returns
+    it as bytes - no mixer involvement anywhere.
+
+    Each note cell lasts `speed` 60-FPS frames and is rendered with the
+    same synthesis (amplitude 8000, rounding) as audio._build_sound:
+    synth cells through the shared render core, sample-instrument cells
+    by resampling the loaded slot PCM. Empty cells and vol=0 cells render
+    as silence. Effects (FX_*) are not rendered - they are live retrigger
+    artifacts of the sequencer - and loop_start/loop_end are ignored
+    (the 32 cells always render linearly). Cell volume is not baked in
+    (like Sound.set_volume, it is a playback-time concern).
+
+    frames: number of PCM sample frames to return (1 frame = 1 mono s16
+    sample = 2 bytes). None = the full 32-cell patch; anything else is
+    truncated or zero-padded to exactly `frames` frames.
+    """
+    speed = patch.get("speed", 8)
+    if speed < 1:
+        speed = 1
+    n_bytes = _cell_frame_count(speed) * 2
+    out = bytearray()
+    for cell in patch.get("notes", []):
+        note, inst, vol, _fx = cell
+        if note == sfx_data.NOTE_EMPTY or vol <= 0:
+            out += b"\x00" * n_bytes
+        elif sfx_data.is_sample_instrument(inst):
+            out += _render_sample_cell(note, inst, n_bytes)
+        else:
+            out += _render_pcm(
+                sfx_data.note_freq(note), int(speed * (1000 / 60)),
+                _instrument_to_wave(inst),
+                pulse_width=patch.get("pulse_width", 0.5),
+                attack_ms=patch.get("attack_ms", 0),
+                decay_ms=patch.get("decay_ms", 0),
+                sustain=patch.get("sustain", 1.0),
+                release_ms=patch.get("release_ms", 0))
+    if frames is not None:
+        want = max(0, int(frames)) * 2
+        if len(out) < want:
+            out += b"\x00" * (want - len(out))
+        else:
+            del out[want:]
+    return bytes(out)
+
+def sfx_write_wav(patch, path, frames=None):
+    """Writes an SFX patch to a WAV file (44100 Hz, mono, 16-bit) on top
+    of render_sfx_pcm() and the stdlib wave module. No mixer involvement.
+    `frames` behaves exactly as in render_sfx_pcm()."""
+    data = render_sfx_pcm(patch, frames=frames)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(44100)
+        w.writeframes(data)
+
+# ----------------------------------------------------------------------
 # OEFFENTLICHE API
 # ----------------------------------------------------------------------
 
@@ -257,10 +340,56 @@ def sfx(sfx_id, channel=-1):
         return
     _start_sfx_on_channel(ch, sfx_id, is_music=False)
 
+def _set_music_channel_volume(vol):
+    """Sets the mixer volume on the 4 music channels (0..3)."""
+    for i in range(sfx_data.CHANNELS_PER_PAT):
+        pygame.mixer.Channel(i).set_volume(vol)
+
+def _start_music_fade(fade_ms):
+    """Ramps the music channels' mixer volume linearly down to 0 over
+    fade_ms milliseconds, driven from tick(); playback stops at 0."""
+    state.music_fade = {"elapsed": 0, "fade_ms": float(fade_ms)}
+    _set_music_channel_volume(1.0)
+
+def _cancel_music_fade():
+    """Cancels a running fade-out and restores channel volumes."""
+    if getattr(state, "music_fade", None):
+        state.music_fade = None
+        _set_music_channel_volume(1.0)
+
 def music(track_id, fade_ms=0):
-    """Starts a music track in the background. -1 stops music."""
+    """Starts a music track in the background. -1 stops music.
+
+    fade_ms : optional fade-out length in milliseconds. 0 or None =
+              immediate start/stop (unchanged behavior). When set, the
+              music channels' mixer volume ramps linearly down to 0 over
+              that many milliseconds (driven from tick()) and playback
+              stops at the end of the fade. music(-1, fade_ms=...) fades
+              the running music out instead of stopping at once.
+    """
     if not state.sound_enabled:
         return
+    if fade_ms:
+        if track_id < 0:
+            # Fade the running music out instead of stopping at once.
+            if state.music_playing is not None \
+                    and getattr(state, "music_fade", None) is None:
+                _start_music_fade(fade_ms)
+            return
+        if not (0 <= track_id < sfx_data.NUM_TRACKS):
+            return
+        track = state.music_tracks[track_id]
+        if not track:
+            return
+        _cancel_music_fade()
+        state.music_playing = {
+            "track_id":      track_id,
+            "pattern_seq":   0,
+        }
+        _start_pattern(track[0])
+        _start_music_fade(fade_ms)
+        return
+    _cancel_music_fade()
     if track_id < 0:
         state.music_playing = None
         for i in range(4):     # nur Music-channels emptyn
@@ -297,6 +426,21 @@ def tick():
     # Alle 8 channels voranbringen (0..3 Music, 4..7 SFX/Editor)
     for i in range(8):
         _advance_channel(i)
+
+    # Music fade-out: linear ramp on the music channels, one step per frame
+    fade = getattr(state, "music_fade", None)
+    if fade:
+        fade["elapsed"] += 1
+        vol = 1.0 - (fade["elapsed"] * (1000.0 / 60.0)) / fade["fade_ms"]
+        if vol <= 0.0:
+            # Fade done: stop playback and restore channel volumes.
+            state.music_fade = None
+            state.music_playing = None
+            for i in range(sfx_data.CHANNELS_PER_PAT):
+                state.audio_channels[i] = None
+            _set_music_channel_volume(1.0)
+        else:
+            _set_music_channel_volume(vol)
 
     # Music-Pattern-Switch: nur die ersten 4 channels zaehlen for Music
     if state.music_playing:

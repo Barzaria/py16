@@ -24,20 +24,14 @@ WAVE_NOISE    = 3
 # WELLENFORM-GENERATOR
 # ======================================================================
 
-def _build_sound(pitch, duration_ms, wave,
-                 pulse_width=0.5,
-                 attack_ms=0, decay_ms=0, sustain=1.0, release_ms=0):
-    """Creates a pygame.Sound with given frequency, waveform
-    and ADSR envelope.
+def _render_pcm(pitch, duration_ms, wave,
+                pulse_width=0.5,
+                attack_ms=0, decay_ms=0, sustain=1.0, release_ms=0):
+    """Renders raw mono s16le PCM (44100 Hz) and returns it as bytes.
 
-    pulse_width : only relevant for WAVE_SQUARE. 0.0..1.0 (high-phase ratio)
-    attack_ms   : time from 0 to full volume
-    decay_ms    : time from full to sustain level
-    sustain     : volume level (0.0..1.0) during sustain phase
-    release_ms  : time from sustain to 0 at the end of the note
-
-    If all ADSR times are 0 and sustain=1.0, the envelope is
-    flat (old sound).
+    Mixer-free synthesis core shared by _build_sound() and the patch
+    renderer (tracker.render_sfx_pcm). Parameters, amplitude (8000) and
+    rounding are identical to _build_sound().
     """
     sr = 44100
     n = max(1, int(sr * (duration_ms / 1000.0)))
@@ -84,7 +78,29 @@ def _build_sound(pitch, duration_ms, wave,
             if v < -32768: v = -32768
             struct.pack_into('<h', buf, i * 2, v)
 
-    s = pygame.mixer.Sound(buffer=bytes(buf))
+    return bytes(buf)
+
+
+def _build_sound(pitch, duration_ms, wave,
+                 pulse_width=0.5,
+                 attack_ms=0, decay_ms=0, sustain=1.0, release_ms=0):
+    """Creates a pygame.Sound with given frequency, waveform
+    and ADSR envelope.
+
+    pulse_width : only relevant for WAVE_SQUARE. 0.0..1.0 (high-phase ratio)
+    attack_ms   : time from 0 to full volume
+    decay_ms    : time from full to sustain level
+    sustain     : volume level (0.0..1.0) during sustain phase
+    release_ms  : time from sustain to 0 at the end of the note
+
+    If all ADSR times are 0 and sustain=1.0, the envelope is
+    flat (old sound).
+    """
+    s = pygame.mixer.Sound(buffer=_render_pcm(
+        pitch, duration_ms, wave,
+        pulse_width=pulse_width,
+        attack_ms=attack_ms, decay_ms=decay_ms,
+        sustain=sustain, release_ms=release_ms))
     s.set_volume(0.2)
     return s
 

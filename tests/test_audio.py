@@ -4,7 +4,7 @@ import pytest
 
 from py16 import state
 from py16.audio import (
-    _build_sound, _generate_waveform, tone,
+    _build_sound, _generate_waveform, _render_pcm, tone,
     WAVE_SQUARE, WAVE_TRIANGLE, WAVE_SAW, WAVE_NOISE,
 )
 
@@ -59,6 +59,21 @@ def test_build_sound_various_durations(mixer_ok):
     for ms in (10, 50, 250):
         snd = _build_sound(220, ms, WAVE_TRIANGLE)
         assert snd.get_length() == pytest.approx(ms / 1000.0, abs=0.01)
+
+
+def test_render_pcm_matches_build_sound(mixer_ok):
+    # The mixer-free synthesis core must stay bit-identical to the
+    # Sound buffer _build_sound produces.
+    for wave_id in ALL_WAVES:
+        buf = _render_pcm(440, 100, wave_id)
+        assert buf == _build_sound(440, 100, wave_id).get_raw()
+
+
+def test_render_pcm_is_mixer_free_and_exact():
+    # No mixer needed: pure bytes, same length formula as _build_sound.
+    n = int(44100 * 50 / 1000.0)
+    buf = _render_pcm(220, 50, WAVE_SAW, attack_ms=5, release_ms=10)
+    assert len(buf) == n * 2
 
 
 # ------------------------------------------------------------------ tone

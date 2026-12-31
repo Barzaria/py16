@@ -136,3 +136,87 @@ def make_empty_pattern():
 def make_empty_track():
     """Liste von Pattern-IDs."""
     return []
+
+# ----------------------------------------------------------------------
+# NOTE-STRING PARSING (authoring helper)
+# ----------------------------------------------------------------------
+
+_NOTE_SEMITONES = {"c": 0, "d": 2, "e": 4, "f": 5, "g": 7, "a": 9, "b": 11}
+
+_NOTE_REST_TOKENS = ("-", ".", "rest")
+
+
+def _parse_note_token(tok):
+    """Parses one note token (letter + optional #/b + octave 0..7)
+    into a note number 0..63. Raises ValueError naming the token."""
+    t = tok.lower()
+    if len(t) not in (2, 3):
+        raise ValueError(f"bad note token: {tok!r}")
+    if t[0] not in _NOTE_SEMITONES:
+        raise ValueError(f"bad note token: {tok!r}")
+    semi = _NOTE_SEMITONES[t[0]]
+    rest = t[1:]
+    if rest[0] in ("#", "b"):
+        semi += 1 if rest[0] == "#" else -1
+        rest = rest[1:]
+    if len(rest) != 1 or rest not in "01234567":
+        raise ValueError(f"bad note token: {tok!r}")
+    val = int(rest) * 12 + semi
+    if not (0 <= val <= 63):
+        raise ValueError(f"note out of range 0..63: {tok!r}")
+    return val
+
+
+def notes(text):
+    """Parses a whitespace-separated note string into a list of exactly
+    NOTES_PER_SFX note numbers (or NOTE_EMPTY).
+
+    A note token is a letter a-g plus an optional #/b accidental plus an
+    octave digit 0..7 (note 0 = C0, so "c4" = 48; valid range 0..63).
+    The tokens "-", "." and "rest" mean an empty cell (NOTE_EMPTY).
+    Fewer than 32 tokens are padded with NOTE_EMPTY; more than 32 tokens
+    raises ValueError. Any bad token raises ValueError naming the token.
+    """
+    tokens = text.split()
+    if len(tokens) > NOTES_PER_SFX:
+        raise ValueError(
+            f"too many notes: {len(tokens)} > {NOTES_PER_SFX}")
+    out = []
+    for tok in tokens:
+        if tok.lower() in _NOTE_REST_TOKENS:
+            out.append(NOTE_EMPTY)
+        else:
+            out.append(_parse_note_token(tok))
+    while len(out) < NOTES_PER_SFX:
+        out.append(NOTE_EMPTY)
+    return out
+
+
+def sfx_from_notes(text, inst=0, vol=7, speed=3, **env):
+    """Builds a full SFX patch dict from a note string (see notes()).
+
+    Every non-empty cell becomes (note, inst, vol, FX_NONE); empty cells
+    stay (NOTE_EMPTY, 0, 0, FX_NONE). env keys (attack_ms, decay_ms,
+    sustain, release_ms, pulse_width, loop_start, loop_end) are copied
+    onto the patch. Validates inst 0..23, vol 0..7, speed >= 1.
+    """
+    if not isinstance(inst, int) or not (0 <= inst <= INST_SAMPLE_LAST):
+        raise ValueError(f"inst must be 0..{INST_SAMPLE_LAST}")
+    if not isinstance(vol, int) or not (0 <= vol <= 7):
+        raise ValueError("vol must be 0..7")
+    if not isinstance(speed, int) or speed < 1:
+        raise ValueError("speed must be an integer >= 1")
+    allowed_env = ("attack_ms", "decay_ms", "sustain", "release_ms",
+                   "pulse_width", "loop_start", "loop_end")
+    for k in env:
+        if k not in allowed_env:
+            raise ValueError(f"unknown envelope key: {k!r}")
+    patch = make_empty_sfx()
+    patch["speed"] = speed
+    for k, v in env.items():
+        patch[k] = v
+    patch["notes"] = [
+        (n, 0, 0, FX_NONE) if n == NOTE_EMPTY else (n, inst, vol, FX_NONE)
+        for n in notes(text)
+    ]
+    return patch

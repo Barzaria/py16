@@ -15,6 +15,7 @@ behavior.
 
 API:
     py16.load_sample(slot, path)        Load an audio file into a slot
+    py16.sample_set(slot, path)         Same, with slot validation wrapper
     py16.play_sample(slot, note=NOTE_C3) Play a sample at the given note
     py16.set_sample_name(slot, name)
     py16.set_sample_base_note(slot, note)
@@ -106,6 +107,13 @@ def load_sample(slot, path, base_note=None, name=None):
     # Invalidate any pitch-shifted versions
     _purge_play_cache(slot)
     return s
+
+def sample_set(slot, path):
+    """Sets a sample slot from an audio file. Thin wrapper over
+    load_sample() that validates the slot first."""
+    if slot < 0 or slot >= NUM_SAMPLES:
+        raise ValueError(f"slot must be 0..{NUM_SAMPLES - 1}")
+    return load_sample(slot, path)
 
 def clear_sample(slot):
     init_state()
@@ -216,14 +224,12 @@ def play_sample(slot, note=None, channel=-1, volume=1.0):
         ch = pygame.mixer.Channel(channel % 8)
         ch.play(sound)
 
-def _build_shifted_sound(slot_data, ratio):
-    """Resample slot_data['_pcm'] by 1/ratio and return a pygame.Sound.
-    Higher ratio = higher pitch = shorter Sound."""
-    pcm = slot_data["_pcm"]
-    sr = slot_data["_sr"]
-    if not pcm or sr <= 0:
-        return None
+def _resample_to_bytes(pcm, ratio):
+    """Resamples mono int16 PCM by 1/ratio (higher ratio = higher pitch,
+    shorter output). Returns mono little-endian s16 bytes.
 
+    Mixer-free resample core shared by _build_shifted_sound() and the
+    patch renderer (tracker.render_sfx_pcm)."""
     # Output length: shorter when ratio > 1 (higher pitch)
     n_in = len(pcm)
     n_out = max(1, int(n_in / ratio))
@@ -242,6 +248,18 @@ def _build_shifted_sound(slot_data, ratio):
         if v >  32767: v =  32767
         if v < -32768: v = -32768
         struct.pack_into('<h', out, i * 2, v)
+    return bytes(out)
+
+def _build_shifted_sound(slot_data, ratio):
+    """Resample slot_data['_pcm'] by 1/ratio and return a pygame.Sound.
+    Higher ratio = higher pitch = shorter Sound."""
+    pcm = slot_data["_pcm"]
+    sr = slot_data["_sr"]
+    if not pcm or sr <= 0:
+        return None
+
+    out = _resample_to_bytes(pcm, ratio)
+    n_out = len(out) // 2
 
     # Build Sound. pygame mixer is stereo-int16 - if so, duplicate to stereo.
     mixer_init = pygame.mixer.get_init() or (44100, -16, 2)
@@ -253,7 +271,7 @@ def _build_shifted_sound(slot_data, ratio):
             sample = struct.unpack_from('<h', out, i * 2)[0]
             struct.pack_into('<hh', stereo, i * 4, sample, sample)
         return pygame.mixer.Sound(buffer=bytes(stereo))
-    return pygame.mixer.Sound(buffer=bytes(out))
+    return pygame.mixer.Sound(buffer=out)
 
 # ----------------------------------------------------------------------
 # CART SAVE/LOAD INTEGRATION
