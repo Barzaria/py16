@@ -211,7 +211,20 @@ py16.sget(x, y)                            # get palette index from sheet
 py16.spr(id, x, y, w=1, h=1, flip_x=False, flip_y=False)
                                            # draw sprite at (x,y)
                                            # w/h in 8x8 cells (multi-cell)
+py16.sprite(id, grid, colors=None)         # paint a cel from a string grid
 py16.load_spritesheet("file.png")          # quantize image into sheet
+
+# Sprite literal: one char per pixel, default hex map 0-9a-f -> palette
+# 0-15, '.' keeps the existing pixel. Grids >8x8 spill across adjacent
+# slots. Returns id, so py16.spr(py16.sprite(2, (...)), x, y) works.
+py16.sprite(2, (".77.", "7..7", "7..7", ".77."))
+
+# A2: named animations (frames = sprite ids; loop/once/pingpong).
+py16.anim_set("walk", [2, 3, 4, 3], fps=6, loop="loop")
+py16.anim("walk", py16.t(), 100, 50)       # draw current frame at (x,y)
+py16.anim_frame("walk", 4)                 # -> sprite id 3
+py16.anim_get("walk")                      # -> copy of the entry
+py16.anim_del("walk")
 ```
 
 `sget` resolves against the live palette (incl. `pal_rgb`); **duplicate
