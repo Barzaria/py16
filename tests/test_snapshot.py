@@ -60,7 +60,7 @@ MALICIOUS_CART = (
 REQUIRED_TOP = {
     "snapshot_version", "frame_count", "rng", "palette", "sprites",
     "map", "camera", "blend", "viewport", "input", "tracker", "samples",
-    "particles", "cart", "screen_b64", "cart_stack",
+    "anims", "particles", "cart", "screen_b64", "cart_stack",
 }
 JSON_TYPES = (dict, list, str, int, float, bool, type(None))
 
@@ -149,6 +149,7 @@ def test_field_inventory(engine):
     assert len(snap["tracker"]["audio_channels"]) == 8
 
     assert len(snap["samples"]) == 16
+    assert isinstance(snap["anims"], dict)          # A2: name -> entry
     assert {"next_slot", "alive", "rows"} <= set(snap["particles"])
     assert len(snap["particles"]["alive"]) == 2000
 
@@ -268,3 +269,42 @@ def test_snapshot_restore_cart_visible():
     load_cart already are."""
     names = api_names()
     assert {"snapshot", "restore"} <= set(names)
+
+
+# ----------------------------------------------------------------------
+# A2 anims: snapshot/restore keeps the anims table continuous
+# ----------------------------------------------------------------------
+def test_anims_survive_snapshot_restore(engine):
+    from py16 import anims
+    anims.init_state()
+    try:
+        anims.anim_set("walk", [2, 4, 6], fps=8)
+        anims.anim_set("wave", [1, 2], loop="pingpong", frame_ms=125)
+        snap = py16.snapshot()
+        assert snap["anims"]["walk"] == {"frames": [2, 4, 6],
+                                        "frame_ms": 125, "loop": "loop"}
+
+        anims.init_state()
+        assert state.anims == {}
+        py16.restore(snap)
+        assert state.anims == {
+            "walk": {"frames": [2, 4, 6], "frame_ms": 125, "loop": "loop"},
+            "wave": {"frames": [1, 2], "frame_ms": 125, "loop": "pingpong"},
+        }
+        assert py16.snapshot() == snap             # exact round-trip
+    finally:
+        anims.init_state()
+
+
+def test_snapshot_without_anims_key_restores_empty(engine):
+    """Pre-A2 snapshots (no "anims" key) restore fine, decoding as {}."""
+    from py16 import anims
+    anims.init_state()
+    try:
+        anims.anim_set("ghost", [1])
+        snap = py16.snapshot()
+        del snap["anims"]
+        py16.restore(snap)
+        assert state.anims == {}
+    finally:
+        anims.init_state()

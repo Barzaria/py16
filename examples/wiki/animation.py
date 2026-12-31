@@ -3,22 +3,90 @@ import py16
 x, facing, moving, ticks = 120, False, False, 0
 FRAMES = [2, 4, 6, 8]
 
+# Four 16x16 frames as A1 sprite literals (default hex color map:
+# 7 -> 7, 8 -> 8, a -> 10, c -> 12). Every pixel is written explicitly,
+# exactly like the original per-pixel sset loops.
+FRAME_GRIDS = (
+    (   # frame 0: legs apart
+        "0000000000000000",
+        "0000777777770000",
+        "0000777777770000",
+        "0000777777a70000",
+        "0000777777770000",
+        "0000777777770000",
+        "0000777777770000",
+        "0000777777770000",
+        "000cccccccccc000",
+        "000cccccccccc000",
+        "000cccccccccc000",
+        "000cccccccccc000",
+        "0008880000888000",
+        "0008880000888000",
+        "0008880000888000",
+        "0000000000000000",
+    ),
+    (   # frame 1
+        "0000000000000000",
+        "0000777777770000",
+        "0000777777770000",
+        "0000777777a70000",
+        "0000777777770000",
+        "0000777777770000",
+        "0000777777770000",
+        "0000777777770000",
+        "000cccccccccc000",
+        "000cccccccccc000",
+        "000cccccccccc000",
+        "000cccccccccc000",
+        "0000888008880000",
+        "0000888008880000",
+        "0000888008880000",
+        "0000000000000000",
+    ),
+    (   # frame 2: legs together
+        "0000000000000000",
+        "0000777777770000",
+        "0000777777770000",
+        "0000777777a70000",
+        "0000777777770000",
+        "0000777777770000",
+        "0000777777770000",
+        "0000777777770000",
+        "000cccccccccc000",
+        "000cccccccccc000",
+        "000cccccccccc000",
+        "000cccccccccc000",
+        "0000088888800000",
+        "0000088888800000",
+        "0000088888800000",
+        "0000000000000000",
+    ),
+    (   # frame 3
+        "0000000000000000",
+        "0000777777770000",
+        "0000777777770000",
+        "0000777777a70000",
+        "0000777777770000",
+        "0000777777770000",
+        "0000777777770000",
+        "0000777777770000",
+        "000cccccccccc000",
+        "000cccccccccc000",
+        "000cccccccccc000",
+        "000cccccccccc000",
+        "0000008888000000",
+        "0000008888000000",
+        "0000008888000000",
+        "0000000000000000",
+    ),
+)
+
 
 def init():
-    # Four 16x16 frames, each starting on an even tile ID.
-    for i, sid in enumerate(FRAMES):
-        sx = (sid % 32) * 8
-        sy = (sid // 32) * 8
-        for yy in range(16):
-            for xx in range(16):
-                c = 0
-                if 4 <= xx < 12 and 1 <= yy < 8:
-                    c = 10 if xx == 10 and yy == 3 else 7
-                elif 3 <= xx < 13 and 8 <= yy < 12:
-                    c = 12
-                elif 12 <= yy < 15 and (3+i <= xx < 6+i or 10-i <= xx < 13-i):
-                    c = 8
-                py16.sset(sx+xx, sy+yy, c)
+    # Each 16x16 frame starts on an even tile ID and spills across the
+    # adjacent slots (like the original sset loop).
+    for sid, grid in zip(FRAMES, FRAME_GRIDS):
+        py16.sprite(sid, grid)
 
 
 def update():

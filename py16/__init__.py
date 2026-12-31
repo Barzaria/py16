@@ -87,7 +87,16 @@ from .graphics import (
 from .sprites import (
     sset, sget,
     spr,
+    sprite,
     load_spritesheet,
+)
+
+# ----------------------------------------------------------------------
+# anims (A2: named frame animations)
+# ----------------------------------------------------------------------
+from .anims import (
+    anim_set, anim_frame, anim,
+    anim_get, anim_del,
 )
 
 # ----------------------------------------------------------------------
@@ -241,7 +250,9 @@ __all__ = [
     "rect", "rectfill", "line", "circ", "circfill",
     "text", "pal", "palt", "pal_rgb", "blend_mode",
     # sprites
-    "sset", "sget", "spr", "load_spritesheet",
+    "sset", "sget", "spr", "sprite", "load_spritesheet",
+    # anims
+    "anim_set", "anim_frame", "anim", "anim_get", "anim_del",
     # Particles
     "particle", "burst", "particles_update", "particles_draw",
     "particles_clear", "particles_count", "Emitter", "MAX_PARTICLES",

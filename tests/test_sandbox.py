@@ -212,3 +212,41 @@ def test_wiki_examples_whitelist_compat(engine):
         # imports are the standalone-program carve-out of the trust
         # boundary; every other construct/name must fit the sandbox.
         sandbox.check_cart_code(src, path.name, _compat_imports=True)
+
+
+# ----------------------------------------------------------------------
+# art-pipeline surface (A1 sprite literal, A2 anims): every cart-facing
+# name must be BOTH bare-injected and reachable through the py16 facade
+# (both derive from py16.__all__ via sandbox.api_names()).
+# ----------------------------------------------------------------------
+ART_PIPELINE_NAMES = ("sprite", "anim_set", "anim_frame", "anim",
+                      "anim_get", "anim_del")
+
+
+def test_art_pipeline_names_in_sandbox_surface(engine):
+    import py16
+    names = sandbox.api_names()
+    assert set(ART_PIPELINE_NAMES) <= set(names)
+    g = sandbox.build_cart_globals("<t>")
+    for n in ART_PIPELINE_NAMES:
+        assert g[n] is getattr(py16, n), n            # bare-name injection
+        assert getattr(g["py16"], n) is getattr(py16, n), n  # CartAPI facade
+
+
+def test_art_pipeline_carts_execute(engine):
+    """A cart code string using the new names bare AND py16-qualified
+    passes the whitelist and executes."""
+    ok, msg = _exec("""
+        def init():
+            sprite(0, ("12", "34"))
+            anim_set("w", [0], fps=4)
+        def update():
+            pass
+        def draw():
+            cls(1)
+            anim("w", 0, 4, 4)
+            py16.anim_frame("w", 9)
+    """)
+    assert (ok, msg) == (True, "RELOAD OK")
+    state.cart_init_fn()
+    state.cart_draw_fn()

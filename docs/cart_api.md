@@ -170,12 +170,32 @@ entry.
 |---|---|
 | `sset(x, y, color_index)` / `sget(x, y)` | sprite-sheet pixel write / read |
 | `spr(sprite_id, x, y, w=1, h=1, flip_x=False, flip_y=False)` | draw sprite cel(s) |
-| `load_spritesheet(filename)` | load a PNG sheet (standalone programs; needs real files) |
+| `sprite(sid, grid, colors=None)` | **A1:** paint sprite `sid`'s cel from a character-grid literal |
+| `load_spritesheet(filename)` | **A3:** import a PNG: quantize its pixels onto the effective palette into the sheet |
 
 `sget` resolves a sheet pixel's color against the **live palette**
 (fixed table + `pal_rgb` entries) by nearest RGB; exact matches always
 win and **duplicate RGBs resolve to the lowest index**. `sset` stores
 the palette RGB at write time.
+
+**Sprite literal (`sprite`, A1).** `sprite(sid, grid)` paints a cel
+from characters, one char = one sheet pixel at the slot origin
+(`(sid % 32) * 8, (sid // 32) * 8`); grids up to 64×64 spill
+right/down across adjacent slots. `grid` is equal-length row strings
+(list/tuple), or one string split on whitespace/newlines. `colors`
+maps char → palette index and **replaces** the default map (hex digits
+`0-9`/`a-f`, case-insensitive → 0..15); `.` always keeps the sheet's
+existing pixel. Returns `sid`, so `spr(py16.sprite(12, (...)))` works
+inline. Errors raise `ValueError` (ragged rows, chars not in the map,
+grid extending beyond the 256×256 sheet).
+
+**PNG import (`load_spritesheet`, A3).** Quantizes any image onto the
+**effective palette** (factory table + live `pal_rgb` deltas — set your
+palette first) and writes it into the sheet at the origin: sub-256
+images land at `(0, 0)`, larger ones are clipped to 256×256. A missing
+file warns and leaves the sheet untouched. Runs headless (no display
+needed). Nearest-color matching is the same rule as `save_cart`'s
+index quantization.
 
 ### Sprite priority (M6 A2) — flag bit 7
 
@@ -222,6 +242,27 @@ Precise rules:
   byte-identically.
 - Blend modes apply to priority sprites per pixel with the same
   formulas (`add`/`sub`/`alpha`).
+
+### anims (`py16.anims`)
+
+| Function | Purpose |
+|---|---|
+| `anim_set(name, frames, fps=8, loop="loop", frame_ms=None)` | define/replace an animation |
+| `anim_frame(name, tick)` | resolve one frame → sprite id |
+| `anim(name, tick, x, y)` | draw the resolved frame at `(x, y)` (a `spr` wrapper) |
+| `anim_get(name)` / `anim_del(name)` | inspect (a copy) / remove (missing names are ignored) |
+
+An animation entry is `{"frames": [sprite id, ...], "frame_ms": int,
+"loop": "loop"|"once"|"pingpong"}`. `frames` is a non-empty list of
+sprite ids 0..1023; `fps>0` gives `frame_ms = round(1000/fps)`, and a
+direct `frame_ms=` wins when both are passed. `anim_frame` resolves
+the caller's frame counter `tick`: `"loop"` → `frames[tick % n]`,
+`"once"` → `frames[min(max(tick, 0), n-1)]`, `"pingpong"` → triangle
+wave `0,1,...,n-1,n-2,...,1` repeating. Unknown names raise
+`KeyError`; validation errors raise `ValueError`. Entries are plain
+data: carts persist them under the additive `"anims"` JSON key and
+snapshots capture them (see `py16.snapstate`); a missing key means no
+animations.
 
 ### maps and flags (`py16.maps`)
 
@@ -332,7 +373,7 @@ no file side effects.
 
 | Call | What it does |
 |---|---|
-| `snapshot()` | full cross-run-observable machine state as a JSON-safe dict: `frame_count`, the RNG stream, palette incl. `pal()`/`palt()` remap, sprite-sheet pixels + flags, all 4 map layers, camera + clip, blend mode, input state, tracker/sequencer + audio-channel state, sample slots, the particle system, cart identity (code string, code file, meta), screen pixels, and the cart stack. Versioned (`"snapshot_version": 1`, append-only). No live objects: `json.loads(json.dumps(snap)) == snap` holds. |
+| `snapshot()` | full cross-run-observable machine state as a JSON-safe dict: `frame_count`, the RNG stream, palette incl. `pal()`/`palt()` remap, sprite-sheet pixels + flags, all 4 map layers, camera + clip, blend mode, input state, tracker/sequencer + audio-channel state, sample slots, named animations (`anims`), the particle system, cart identity (code string, code file, meta), screen pixels, and the cart stack. Versioned (`"snapshot_version": 1`, append-only). No live objects: `json.loads(json.dumps(snap)) == snap` holds. |
 | `restore(snap)` | reconstructs everything (sprite-sheet and screen surfaces are rebuilt from the captured pixels). Sandbox-zone cart code strings are **re-executed through the M3 strict machine** (same AST whitelist + restricted namespace as F9, fail-closed) to re-bind `update`/`draw`/`init` — a restored cart obeys the same trust boundary. `init()` is deliberately **not** called: the snapshot's state is authoritative. |
 
 Notes:

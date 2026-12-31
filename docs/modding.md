@@ -41,7 +41,8 @@ A `.p16` cart is one JSON object. Fields (`save_cart` output):
 | `flags` | 1024 ints 0..255 | one flag byte per sprite id (bits 0..7) |
 | `sfx` | list | SFX patches (notes, ADSR, PWM) |
 | `patterns`, `tracks` | lists | music patterns / tracks |
-| `samples` | list | sample-slot metadata (PCM stays beside the cart) |
+| `samples` | list | 16 sample slots: name/format/base_note **plus the raw OGG/WAV bytes base64-embedded** in the cart JSON (self-contained) |
+| `anims` | object | **A2** named frame animations: `name -> {"frames": [sprite ids], "frame_ms", "loop"}` (additive key; absent in old carts = none defined) |
 | `code` | str | the cart's code string (sandboxed at load) |
 | `code_file` | str \| null | editor pointer to an external `.py` (metadata) |
 | `meta` | object | free-form (title, author, ...) |
@@ -86,6 +87,21 @@ free **RGB**. Colors outside the 256-color table survive only via the
 sidecar (or `pal_rgb`, below). On the next `save_cart` the engine rewrites
 both (sidecar = live sheet verbatim; blob = nearest-index quantization).
 
+### PNG import (`load_spritesheet`)
+
+External art comes in through `load_spritesheet("art.png")` (any cart
+or tool code): the image's pixels are **quantized onto the effective
+palette** — the factory 256 colors *plus* the live `pal_rgb` deltas —
+and written into the sheet at the origin. Set your `pal_rgb` entries
+*first* and custom-palette art imports exactly; sub-256 images land at
+`(0, 0)`, larger ones are clipped to 256×256; a missing file warns and
+changes nothing. The nearest-color rule matches save-time
+quantization, so an import → `save_cart` → reload round-trip is
+stable (demonstrated by `examples/modding/make_png_import_demo.py`,
+including numpy/python quantization parity). The `sheet.png` sidecar
+remains the human-editable source of truth — import is how generated
+or external art gets *into* that pipeline.
+
 Reading pixels back: `sget()` resolves a sheet pixel's color against the
 live palette (factory + `pal_rgb`) by nearest RGB; **duplicate RGBs resolve
 to the lowest index** — design mod palettes with unique colors where
@@ -126,6 +142,9 @@ Semantics that matter to mods (full detail in `docs/cart_api.md`):
   band (over map layers 0–1, under layers 2–3); map tiles drawn by
   `draw_map` ignore the bit. `draw_map(..., layer_flag=k)` can filter tiles
   by flag bit k — handy for secret/one-way tile classes in data-first mods.
+* **Anims** (`anims`, A2): named frame animations (`frames`, `frame_ms`,
+  `loop`) are plain data too — retime, re-sequence or delete them
+  (deleting a missing name is a no-op) without touching code.
 * Audio fields (`sfx`, `patterns`, `tracks`, `samples`) are data too —
   sound mods need no code.
 
@@ -163,7 +182,10 @@ visual conversion), sheet.png tile retexture/repalette (PIL), 10 map cell
 edits, 1 flag byte (collision rule). Same code string byte-for-byte.
 Rebuild with `python examples/modding/make_toxic_caverns.py`; before/after
 screenshots and the exact before→after table live in
-`examples/modding/README.md`.
+`examples/modding/README.md`. The PNG import path has its own worked
+example: `python examples/modding/make_png_import_demo.py` builds
+`png_import_demo.p16` from `png_import_source.png` (data-first cart,
+custom-palette quantization, sheet sidecar round-trip checks).
 
 ## 8. Mod workflow + verification
 

@@ -43,6 +43,14 @@ map_data      = None    # Liste von Listen, [MAP_H][MAP_W]
 sprite_flags  = None    # Liste with 1024 Eintraegen
 
 # ----------------------------------------------------------------------
+# A2 (art pipeline): named frame animations (py16.anims)
+# name -> {"frames": [sprite id], "frame_ms": int,
+#          "loop": "loop"|"once"|"pingpong"}; plain data, serialized
+# in carts ("anims" key) and snapshots ("anims" section).
+# ----------------------------------------------------------------------
+anims          = {}
+
+# ----------------------------------------------------------------------
 # Caches
 # ----------------------------------------------------------------------
 font_cache    = {}      # (char, color_idx) -> Surface

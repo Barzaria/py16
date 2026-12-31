@@ -16,7 +16,9 @@ internal helpers built on this module.
 Data contract
 -------------
 ``snapshot_version`` is **append-only**: version 1 fields never change
-meaning; new fields may only be appended in later versions.
+meaning; new fields may only be appended additively and decoders must
+default a missing key (``anims``, A2, is such an addition: snapshots
+captured before it decode it as {}).
 
 Round-trip guarantee: ``json.loads(json.dumps(snap)) == snap`` and
 ``json.dumps(snap, sort_keys=True)`` is byte-stable. capture() enforces
@@ -67,6 +69,10 @@ tracker           {"sfx_patches": [64 patches; notes as
                   "music_playing": null|{"track_id","pattern_seq"}}
 samples           [16 x {"name","data","format","base_note"}] -
                   samples.serialize_for_cart() (PCM is re-decoded)
+anims             {name: {"frames": [sprite id], "frame_ms": int,
+                  "loop": "loop"|"once"|"pingpong"}, ...} - the
+                  py16.anims table (A2); key may be MISSING in
+                  snapshots captured before A2 (decode as {})
 particles         {"next_slot", "alive": [bool x 2000], "rows":
                   [[slot, [12 floats]], ...]} - live particles exactly
 cart              {"code": str (cart code string), "code_file": str|null,
@@ -250,6 +256,19 @@ def _dec_channel(enc):
 
 
 # ----------------------------------------------------------------------
+# anims (A2: named frame animations)
+# ----------------------------------------------------------------------
+def _enc_anims():
+    from . import anims
+    return anims.serialize_for_cart()
+
+
+def _dec_anims(enc):
+    from . import anims
+    anims.restore_from_cart(enc)
+
+
+# ----------------------------------------------------------------------
 # capture
 # ----------------------------------------------------------------------
 def capture():
@@ -339,6 +358,7 @@ def capture():
                                      "pattern_seq": int(state.music_playing["pattern_seq"])}),
         },
         "samples":    samples.serialize_for_cart(),
+        "anims":      _enc_anims(),
         "particles":  particles.serialize_state(),
         "cart": {
             "code":       getattr(state, "cart_code", "") or "",
@@ -513,6 +533,9 @@ def apply(snap):
     while len(slots) < samples.NUM_SAMPLES:
         slots.append(samples.make_empty_sample_slot())
     samples.restore_from_cart(slots[:samples.NUM_SAMPLES])
+
+    # 10b) anims (A2; .get: snapshots before A2 have no "anims" key)
+    _dec_anims(snap.get("anims"))
 
     # 11) particles
     particles.restore_state(snap["particles"])

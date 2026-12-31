@@ -98,3 +98,76 @@ def test_cart_file_is_json_with_sheet(engine, tmp_path):
 
 def test_load_missing_cart_returns_false(engine, tmp_path):
     assert cart.load_cart(str(tmp_path / "missing.p16")) is False
+
+
+# ----------------------------------------------------------------------
+# A2 anims: additive "anims" key + legacy carts without it
+# ----------------------------------------------------------------------
+def _clean_anims():
+    from py16 import anims
+    anims.init_state()
+
+
+def test_cart_roundtrip_anims(engine, tmp_path):
+    from py16 import anims
+    _clean_anims()
+    try:
+        anims.anim_set("walk", [2, 4, 6], fps=8)
+        anims.anim_set("jump", [7], frame_ms=50, loop="once")
+        anims.anim_set("wave", [1, 2], loop="pingpong", frame_ms=125)
+        out = tmp_path / "anims.p16"
+        cart.save_cart(str(out))
+
+        _clean_anims()
+        assert state.anims == {}
+        assert cart.load_cart(str(out)) is True
+        assert state.anims == {
+            "walk": {"frames": [2, 4, 6], "frame_ms": 125, "loop": "loop"},
+            "jump": {"frames": [7], "frame_ms": 50, "loop": "once"},
+            "wave": {"frames": [1, 2], "frame_ms": 125, "loop": "pingpong"},
+        }
+    finally:
+        _clean_anims()
+
+
+def test_cart_legacy_dict_without_anims_loads_as_empty(engine, tmp_path):
+    """A pre-A2 cart (no "anims" key) loads fine and resets anims to {}."""
+    from py16 import anims
+    _clean_anims()
+    try:
+        anims.anim_set("ghost", [1])
+        out = tmp_path / "mod.p16"
+        cart.save_cart(str(out))
+        data = json.loads(out.read_text())
+        assert "anims" in data                      # new carts always carry it
+        del data["anims"]                           # ... old ones do not
+        legacy = tmp_path / "legacy.p16"
+        legacy.write_text(json.dumps(data))
+
+        assert cart.load_cart(str(legacy)) is True
+        assert state.anims == {}
+    finally:
+        _clean_anims()
+
+
+def test_cart_loader_reads_known_keys_only(engine, tmp_path):
+    """Old-engine safety: loaders index known keys only, so additive
+    keys ("anims" on old engines, unknown future keys on this one) are
+    ignored instead of breaking the load."""
+    from py16 import anims
+    _clean_anims()
+    try:
+        out = tmp_path / "future.p16"
+        cart.save_cart(str(out))
+        data = json.loads(out.read_text())
+        data["anims"] = {"a": {"frames": [1], "frame_ms": 10,
+                               "loop": "loop"}}
+        data["future_field"] = {"x": 1}
+        fwd = tmp_path / "future2.p16"
+        fwd.write_text(json.dumps(data))
+
+        assert cart.load_cart(str(fwd)) is True     # unknown key ignored
+        assert state.anims == {"a": {"frames": [1], "frame_ms": 10,
+                                    "loop": "loop"}}
+    finally:
+        _clean_anims()

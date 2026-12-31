@@ -81,6 +81,8 @@ def _save_cart_p16(filename):
         "sfx":        getattr(state, "sfx_patches", []),
         "patterns":   getattr(state, "music_patterns", []),
         "tracks":     getattr(state, "music_tracks", []),
+        # A2: named frame animations (additive key; old engines ignore it)
+        "anims":      _serialize_anims(),
         "samples":    _serialize_samples(),
         "code":       getattr(state, "cart_code", ""),
         "code_file":  getattr(state, "cart_code_file", None),
@@ -185,6 +187,15 @@ def _serialize_samples():
         return samples.serialize_for_cart()
     except Exception:
         return []
+
+def _serialize_anims():
+    """A2: named frame animations as a JSON-safe dict, or {} if the
+    anims module isn't available."""
+    try:
+        from . import anims
+        return anims.serialize_for_cart()
+    except Exception:
+        return {}
 
 # ======================================================================
 # LADEN
@@ -299,6 +310,13 @@ def _load_cart_p16(filename):
             samples.restore_from_cart(cart["samples"])
         except Exception as e:
             print(f"Sample restore failed: {e}")
+
+    # A2 anims: additive "anims" key; missing/None -> {} (old carts).
+    try:
+        from . import anims
+        anims.restore_from_cart(cart.get("anims"))
+    except Exception as e:
+        print(f"Anims restore failed: {e}")
 
     # Code-Felder load (rueckwaertskompatibel with v1/v2)
     if "code" in cart:
