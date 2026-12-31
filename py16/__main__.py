@@ -302,6 +302,9 @@ def _cmd_art_sd(argv):
                    help="animation speed for cart output (default 8)")
     p.add_argument("--seed", type=int, default=0,
                    help="generation seed (default 0)")
+    p.add_argument("--candidates", type=int, default=1, metavar="N",
+                   help="generate N sets and keep the best-scoring one "
+                        "(single centered subject wins; default 1)")
     p.add_argument("--steps", type=int, default=32,
                    help="sampling steps (default 32)")
     p.add_argument("--cfg", type=float, default=1.5,
@@ -426,8 +429,9 @@ def _cmd_art_sd(argv):
                                   else None)
 
     try:
-        frames = artgen.generate(request, backend=backend,
-                                 keep_bg=a.keep_bg)
+        frames, chosen, scores = artgen.generate_candidates(
+            request, backend=backend, keep_bg=a.keep_bg,
+            candidates=a.candidates)
         paths = {}
         if out_format == "sheet":
             artgen.write_sheet_png(frames, a.out, size=size)
@@ -450,8 +454,13 @@ def _cmd_art_sd(argv):
         print(f"py16 art sd: {e}", file=sys.stderr)
         return 1
 
-    print(json.dumps({"ok": True, "frames": len(frames),
-                      "paths": paths, "anim": anim}))
+    summary = {"ok": True, "frames": len(frames),
+               "paths": paths, "anim": anim}
+    if a.candidates > 1:
+        summary["candidates"] = a.candidates
+        summary["chosen"] = chosen
+        summary["scores"] = [round(s, 3) for s in scores]
+    print(json.dumps(summary))
     return 0
 
 

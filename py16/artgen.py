@@ -792,3 +792,94 @@ STYLES = {
     "hero":   {"model": "sdxl",  "size": 64},
     "icon":   {"model": "psd16", "size": 16, "out_format": "p16img"},
 }
+
+
+# ======================================================================
+# CANDIDATE SELECTION (best-of-N: single centered subject scores highest;
+# sprite sheets, piles and empty frames score low)
+# ======================================================================
+def score_frame(img):
+    """Quality score for one generated frame: a single dominant,
+    centered subject with sane fill fraction scores highest. Used to
+    pick among candidate generations (validated against real failure
+    cases: sprite sheets, subject piles, empty frames)."""
+    from collections import deque
+    _require_pil()
+    from PIL import ImageFilter
+    im = img.convert("RGB")
+    w, h = im.size
+    px = im.load()
+    cols = {}
+    for y in range(h):
+        for x in range(w):
+            cols[px[x, y]] = cols.get(px[x, y], 0) + 1
+    bg = max(cols, key=cols.get)
+    mask = Image.new("L", (w, h), 0)
+    mp = mask.load()
+    for y in range(h):
+        for x in range(w):
+            r, g, b = px[x, y]
+            mp[x, y] = 255 if max(abs(r-bg[0]), abs(g-bg[1]),
+                                  abs(b-bg[2])) > 60 else 0
+    closed = mask.filter(ImageFilter.MaxFilter(7)).filter(ImageFilter.MinFilter(7))
+    cp = closed.load()
+    seen = [[False]*w for _ in range(h)]
+    comps = []
+    for y0 in range(h):
+        for x0 in range(w):
+            if seen[y0][x0] or cp[x0, y0] == 0:
+                seen[y0][x0] = True
+                continue
+            q = deque([(x0, y0)])
+            seen[y0][x0] = True
+            n = 0; sx = 0; sy = 0
+            while q:
+                x, y = q.popleft()
+                n += 1; sx += x; sy += y
+                for nx, ny in ((x+1, y), (x-1, y), (x, y+1), (x, y-1)):
+                    if 0 <= nx < w and 0 <= ny < h and not seen[ny][nx]:
+                        seen[ny][nx] = True
+                        if cp[nx, ny]:
+                            q.append((nx, ny))
+            if n >= w*h*0.02:
+                comps.append((n, sx/n, sy/n))
+    if not comps:
+        return -1.0
+    total = sum(c[0] for c in comps)
+    biggest = max(comps)
+    frac = biggest[0] / float(w*h)
+    centr = 1 - min(1.0, (((biggest[1]-w/2)**2 + (biggest[2]-h/2)**2) ** 0.5)
+                    / (w*0.7))
+    dominance = biggest[0] / float(max(1, total))
+    window = max(0.0, 1 - ((frac - 0.5) / 0.5) ** 2)
+    return dominance * (0.25 + 0.75*centr) * window
+
+
+def pick_candidate(frame_sets):
+    """Pick the best frame set from candidate generations: highest mean
+    score_frame across its frames. Returns (index, scores)."""
+    scored = []
+    for i, frames in enumerate(frame_sets):
+        if not frames:
+            scored.append(-1.0)
+        else:
+            scored.append(sum(score_frame(f) for f in frames) / len(frames))
+    best = max(range(len(scored)), key=lambda i: scored[i])
+    return best, scored
+
+
+def generate_candidates(request, backend=None, keep_bg=False, candidates=1):
+    """Run generate() `candidates` times (candidate c uses seed+10000*c
+    so sets never overlap) and pick the best-scoring frame set via
+    pick_candidate. Returns (frames, chosen_index, scores)."""
+    if candidates < 1:
+        raise ValueError("candidates must be >= 1")
+    if candidates == 1:
+        return generate(request, backend=backend, keep_bg=keep_bg), 0, None
+    sets = []
+    for c in range(candidates):
+        req = dict(request)
+        req["seed"] = int(request.get("seed", 0)) + 10000 * c
+        sets.append(generate(req, backend=backend, keep_bg=keep_bg))
+    best, scores = pick_candidate(sets)
+    return sets[best], best, scores

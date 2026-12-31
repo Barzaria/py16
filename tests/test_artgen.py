@@ -784,3 +784,36 @@ def test_cli_request_omits_driving_when_not_given(monkeypatch, capsys,
                       "--out", str(out)])
     assert rc == 0
     assert "driving" not in captured["request"]
+
+
+# ------------------------------------------- candidate selection (system fix)
+
+def test_score_frame_prefers_single_subject(engine):
+    """Composition scorer: one centered subject outscores an empty frame
+    (validated externally against sheet/pile failure cases)."""
+    from PIL import Image
+    solo = Image.new("RGB", (64, 64), (0, 0, 0))
+    for y in range(16, 48):
+        for x in range(16, 48):
+            solo.putpixel((x, y), (200, 200, 200))
+    empty = Image.new("RGB", (64, 64), (0, 0, 0))
+    assert artgen.score_frame(solo) > artgen.score_frame(empty)
+
+
+def test_generate_candidates_picks_best_seed(engine):
+    """Best-of-N: candidate seeds are seed+10000*c and the returned set
+    is the highest-scoring one."""
+    req = _req(frames=1)
+    frames, chosen, scores = artgen.generate_candidates(
+        req, backend=artgen.FakeBackend(), candidates=3)
+    assert len(scores) == 3
+    assert chosen == max(range(3), key=lambda i: scores[i])
+    assert len(frames) == 1
+
+
+def test_generate_candidates_one_is_plain_generate(engine):
+    req = _req(frames=2)
+    frames, chosen, scores = artgen.generate_candidates(
+        req, backend=artgen.FakeBackend(), candidates=1)
+    assert chosen == 0 and scores is None
+    assert frames[0].size == (16, 16)

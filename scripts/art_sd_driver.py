@@ -295,36 +295,32 @@ def majority_downscale(img, w, h, max_colors=8):
 
 
 def _merge_colors(img, max_colors=8):
-    """Greedily merge the closest color pairs until <= max_colors remain.
-    Collapses the anti-alias fringe tones block-merge leaves along
-    silhouettes (the 'color clustering before palette mapping' step).
-    Weighted by pixel count so dominant tones win."""
+    """Snap to <= max_colors with a deterministic k-means pass (seeds =
+    the most common colors, fixed iterations). Collapses the
+    anti-alias fringe tones block-merge leaves along silhouettes (the
+    'color clustering before palette mapping' step) without the
+    O(k^3) cost of pairwise agglomeration on real photographic output."""
     import numpy as np
     from PIL import Image
 
     arr = np.asarray(img.convert("RGB"), dtype=np.int32)
     flat = arr.reshape(-1, 3)
     colors, counts = np.unique(flat, axis=0, return_counts=True)
-    while len(colors) > max_colors:
-        best = None
-        for a in range(len(colors)):
-            for b in range(a + 1, len(colors)):
-                d = int(((colors[a] - colors[b]) ** 2).sum())
-                if best is None or d < best[0]:
-                    best = (d, a, b)
-        _, a, b = best
-        wa, wb = counts[a], counts[b]
-        merged = (colors[a] * wa + colors[b] * wb) / (wa + wb)
-        colors[a] = merged.round().astype(np.int32)
-        counts[a] = wa + wb
-        colors = np.delete(colors, b, axis=0)
-        counts = np.delete(counts, b)
-    # remap every pixel to its nearest surviving color
-    out = np.empty_like(flat)
-    for idx, c in enumerate(flat):
-        d = ((colors - c) ** 2).sum(axis=1)
-        out[idx] = colors[d.argmin()]
-    return Image.fromarray(out.reshape(arr.shape).astype(np.uint8), "RGB")
+    if len(colors) <= max_colors:
+        return img.convert("RGB")
+    # deterministic init: the most common colors
+    order = np.argsort(-counts, kind="stable")[:max_colors]
+    centers = colors[order].astype(np.float64)
+    for _ in range(10):
+        d = ((flat[:, None, :] - centers[None, :, :]) ** 2).sum(axis=2)
+        assign = d.argmin(axis=1)
+        for k in range(max_colors):
+            m = assign == k
+            if m.any():
+                centers[k] = flat[m].mean(axis=0)
+    d = ((flat[:, None, :] - centers[None, :, :]) ** 2).sum(axis=2)
+    out = centers[d.argmin(axis=1)].round().clip(0, 255).astype(np.uint8)
+    return Image.fromarray(out.reshape(arr.shape), "RGB")
 
 
 def save_frame(img, outdir, i):
