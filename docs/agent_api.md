@@ -67,9 +67,19 @@ JSON-RPC `error` objects `{code, message}`.
 | `reset` | — | `{ok, frame_count: 0}` | — |
 | `snapshot` | — | `{ok, snapshot}` (M4 data contract, JSON-safe) | — |
 | `restore` | `snap`: object (from `snapshot()`) | `{ok, frame_count}` | `-32602` snap not an object / no `snapshot_version`; `-32000` version too new / code rebind rejected |
+| `cart_save` | `path`: str? (default = F5 logic: beside cart source, else `~/.py16/carts/untitled.p16`) | `{ok, path}` (`.p16` + `.sheet.png` sidecar) | `-32000` no cart loaded / not writable; `-32602` bad path |
+| `sprite_set` | `sprite_id`: int (0..1023), `grid`: [str] \| str, `colors`: {str: int}? | `{ok, sprite_id}` | `-32602` bad id / ragged grid / unknown char / out of sheet |
+| `sprite_fill` | `sprite_id`: int (0..1023), `color_index`: int (0..255) = 0 | `{ok, sprite_id}` | `-32602` bad id / color |
+| `sheet_import_png` | `path`: str, `quantize`: bool = true | `{ok, width, height}` | `-32000` file missing; `-32602` bad path |
+| `sheet_export_png` | `path`: str | `{ok, path}` (256x256 RGB PNG, sidecar-identical) | `-32000` not writable; `-32602` bad path |
+| `anim_set` | `name`: str, `frames`: [int], `fps`: number = 8, `loop`: `"loop"`\|`"once"`\|`"pingpong"` = `"loop"` | `{ok, name}` | `-32602` bad name / frames / loop |
+| `sfx_set` | `patch_id`: int (0..63), `patch`: object (full dict or `{notes_text, ...}`) | `{ok}` | `-32602` bad id / schema / ambiguous `notes`+`notes_text` |
+| `music_set` | `kind`: `"pattern"`\|`"track"`, `id`: int, `data`: object \| [int] | `{ok}` | `-32602` bad kind / id / shape |
+| `sfx_render_preview` | `patch_id`: int (0..63), `path`: str | `{ok, path}` (WAV, 44100/mono/16) | `-32000` not writable; `-32602` bad id / path |
+| `sample_set` | `slot`: int (0..15), `path`: str | `{ok, slot, path, name, format, base_note}` | `-32000` file missing / too large; `-32602` bad slot |
 
 MCP protocol methods: `initialize`, `tools/list`, `tools/call`
-(dispatches to the nine tools above), `notifications/*` (accepted,
+(dispatches to the nineteen tools above), `notifications/*` (accepted,
 never answered), `ping`.
 
 ### Method semantics
@@ -128,6 +138,68 @@ Caveats that matter to agents:
 - `restore` clears pending `input_inject()` calls and `keys.*` pins
   (input state itself comes back from the snapshot).
 
+### Asset tools (art-pipeline)
+
+Purpose-built verbs for asset creation — the sanctioned alternative to
+unblocking `state_set` denied roots (`sprite_sheet`, `screen`,
+`cart_code` stay denied). All work headless.
+
+**`cart_save(path?)`** — persists the booted cart exactly like the F5
+key: the `.p16` JSON **and** its diffable `<name>.sheet.png` sidecar.
+Default destination mirrors the engine (`_derive_cart_save_path`):
+beside the cart's source file, else `~/.py16/carts/`.
+
+**`sprite_set(sprite_id, grid, colors=None)`** — paints one cel from a
+character-grid literal (the engine's `py16.sprite()`): `grid` is an
+array of equal-length strings (or one whitespace/newline-split string),
+one char per pixel. Default color map: hex digits `0-9a-f` → palette
+0-15, `.` keeps the existing pixel; `colors` overrides the map
+entirely. Grids larger than 8x8 spill across adjacent sheet slots (up
+to 64x64). Validates before writing — a rejected literal leaves the
+sheet untouched.
+
+**`sprite_fill(sprite_id, color_index=0)`** — fills sprite_id's 8x8
+cel with one palette color (clear/clobber helper).
+
+**`sheet_import_png(path, quantize=True)`** — quantizes a PNG onto the
+effective palette (factory 256 colors + `pal_rgb` deltas) into the
+sprite sheet — the same code path as `py16.load_spritesheet()`.
+`quantize=False` is refused: verbatim (unquantized) import is the
+domain of the `sheet.png` sidecar, which `cart_save`/`sheet_export_png`
+round-trip exactly.
+
+**`sheet_export_png(path)`** — writes the current 256x256 sprite sheet
+as RGB PNG. Byte-identical to the `save_cart` sidecar — re-importable
+via `sheet_import_png` and editable in any pixel editor.
+
+**`anim_set(name, frames, fps=8, loop="loop")`** — installs a named
+animation (`frames` = sprite ids 0-1023; `loop` ∈ `loop/once/pingpong`).
+Read back via `state_get("anims")`; drawn by cart code via `py16.anim()`.
+
+**`sfx_set(patch_id, patch)`** — installs an SFX patch. Either a full
+dict in `make_empty_sfx()` shape (32 note cells of `[note 0..63|255,
+inst 0..23, vol 0..7, fx 0..7]`, `speed` 1-32, ADSR/pulse/loop fields,
+missing fields defaulted) or a compact form with `notes_text` (e.g.
+`"c3 e3 g3 - c4"`, expanded via `py16.sfx_from_notes()`) plus optional
+`inst`/`vol`/`speed`/envelope keys. Ambiguous input (both `notes` and
+`notes_text`) is rejected. Mirrors the F3 editor's cache behavior
+(cache keys are synthesis parameters; replaced patches rebuild on
+demand).
+
+**`music_set(kind, id, data)`** — `kind: "pattern"` installs a music
+pattern (`id` 0-63, `data` = `{channels: [4× (0..63|255)], loop: bool,
+stop: bool}`); `kind: "track"` installs a track (`id` 0-7, `data` =
+list of pattern ids). The F4 editor's data, no editor needed.
+
+**`sfx_render_preview(patch_id, path)`** — renders a patch to a
+standard WAV file (44100 Hz, mono, 16-bit) without touching the mixer.
+Agents stay "deaf" in-session by contract; the WAV artifact on disk is
+the verification surface (re-read it, hash it, diff renders).
+
+**`sample_set(slot, path)`** — loads an `.ogg`/`.wav` file (≤256 KB)
+into sample slot 0-15 (instruments 8-23 in patches). Returns slot
+metadata only — never the embedded audio payload.
+
 ---
 
 ## 3. MCP layer (real clients)
@@ -136,7 +208,7 @@ Caveats that matter to agents:
 version (currently `2024-11-05` — spec-conformant negotiation), `capabilities:
 {"tools": {}}` and `serverInfo: {"name": "py16", "version": ...}`.
 
-`tools/list` -> the nine methods as tools, each with an `inputSchema`
+`tools/list` -> the nineteen methods as tools, each with an `inputSchema`
 (names and shapes identical to §2 — `boot` takes `cart_path`, `step`
 takes `n`, `restore` takes `snap`, ...).
 
