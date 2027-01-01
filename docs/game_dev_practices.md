@@ -275,6 +275,53 @@ remember or fix upstream:
 
 ---
 
+## 6. Generating through the SD server
+
+`artserver.ServerBackend` is the primary generation path
+(`PY16_SD_SERVER` / `--server`; ComfyUI or AUTOMATIC1111-family).
+Four facts learned the hard way while switching the Kitty Escape
+bake from the deprecated local driver (2026-12-31) — each one
+produced garbage output silently:
+
+1. **The server samples AT the request size.**  A `width/height` of
+   16 or 64 is a 16×16 / 64×64 latent — noise for SDXL-class
+   checkpoints.  (The old local driver hid this: it always rendered
+   1024² internally and downscaled.)  **Render every request at
+   ≥512 and shrink afterwards** — the "generate LARGE, make it
+   smaller" rule is mandatory on the server path, not a preference.
+2. **Pin the checkpoint.**  The server picks from its own list
+   (`artserver` auto-pick: `xl` names for `model='sdxl'`, **else the
+   first entry** for `model='psd16'`).  On a box whose first entry is
+   a photo-realistic checkpoint, every prop comes back as photo mush.
+   Pass `checkpoint=` explicitly (and record it in the generator).
+3. **One sampling profile.**  The old psd16 profile (steps 32 /
+   cfg 1.5) is LCM tuning for the deprecated local ONNX runtime;
+   on a Pony-class checkpoint cfg 1.5 renders washed-out mush.
+   steps 40 / cfg 6.5 for everything unless the checkpoint says
+   otherwise.
+4. **Watch the prompt's noun.**  "game character sprite" / "game item
+   sprite" makes Pony draw literal **sprite sheets** — a 2×2 grid of
+   the subject in one frame (and the subject counts as one connected
+   blob to `score_frame`, so QA misses it).  Ask for a "single
+   character cartoon illustration"; keep "sprite sheet" in the
+   negatives.
+
+And the reducer rule, A/B verified: **nearest-neighbour AFTER
+quantize** (chained power-of-two halvings).  BOX/area averaging
+before quantize turns small props into mush.
+
+**New asset bake (SD server) checklist**
+1. Server up (`py16 art sd --check --server URL` shows `available`);
+   checkpoint PINNED in the generator.
+2. All requests render at ≥512; `size_out` reached only by the
+   reduce step.
+3. steps 40 / cfg 6.5 (or the checkpoint's own profile).
+4. No "sprite" nouns in prompts; "sprite sheet" in negatives.
+5. QA the contact sheet (§4.1) on the three animation axes (§2.4)
+   AND for sheet-grids / photo-realism telltales.
+
+---
+
 ## Quick checklists
 
 **New character animation**
