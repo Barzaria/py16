@@ -7,6 +7,25 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **`docs/art_pipeline_architecture.md`** — the model-driven art
+  pipeline: keyframe + LoRA + Wan image-to-video + QA-driven
+  auto-iteration.  Governing principle: the tooling works unattended
+  (never hand-tweak art); the demo is only its test suite.
+- **Request key `lora`** — style is LOADED through the API, never
+  prompted: `{'name', 'strength_model'?, 'strength_clip'?}` or a name
+  string.  ComfyUI splices `LoraLoader` after the checkpoint; the
+  a1111 family gets native `<lora:name:model:clip>` prompt syntax.
+  Unknown names fail loudly listing the server's real list.
+- **`ServerBackend.render_video(request)`** — Wan 2.1 image-to-video:
+  one keyframe (`start_image`) + a motion prompt -> a clip as
+  `[PIL frames]`.  The video model generates the motion; pipelines
+  sample frames from the clip.  Models auto-picked (unet prefers
+  `i2v`, clip = umt5/wan, vae = wan) with explicit overrides;
+  `/history` poll budget raised to 1h for clip runs; a1111 family
+  raises a clear error (no I2V API).
+
 ### Deprecated
 
 - **Bundled local SD runtime** (`py16.artgen.SubprocessBackend` +
