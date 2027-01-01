@@ -27,8 +27,26 @@ venv `.venv` (torch 2.7.1+cu126). Launch from its own directory:
 
 ```bash
 cd /mnt/1TBInstalledDrive/ComfyUI
-.venv/bin/python main.py --listen 127.0.0.1 --port 8188
+.venv/bin/python main.py --listen 127.0.0.1 --port 8188 \
+    --mmap-torch-files --cache-none
 ```
+
+**Memory-safe flags (do not drop them):** this box has 23GB RAM and
+the Wan video stack alone is 10.2GB (Q4_0 unet) + ~5GB (fp8 text
+encoder).  Without `--mmap-torch-files`, model weights land in
+anonymous (unevictable) RAM while being swapped between GPU and CPU
+and the kernel OOM-KILLS the server mid-bake (three times on
+2027-01-01 — `Killed` in the server log).  mmap makes weights
+reclaimable file pages; `--cache-none` cuts the graph-output cache.
+Other rules learned the hard way:
+
+- The `artserver` model pickers prefer QUANTIZED weights
+  (gguf unet, fp8 text encoder) automatically — a fp16 text encoder
+  beside the 14B unet is an instant OOM.
+- `pkill -f "python.*main.py"` matches the caller's own shell — use
+  the `"main.py"` concatenation trick when killing the server.
+- A render failure (dead server, transient blip) must be a FAILED
+  VARIANT in the pipeline's retry loop, never a dead bake.
 
 Health check and capability report:
 
