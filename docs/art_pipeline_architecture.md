@@ -25,17 +25,23 @@ asset spec (name, prompt, motion, frames, seed)   <- pure data
                  animates; we never pose.
         │
         ▼
-3. SAMPLE        N frames at even intervals from the clip ->
+3. SAMPLE        N frames from the clip by MOTION-AWARE SAMPLING
+                 (the window maximizing frame-to-frame change,
+                 wrap pair included — the model makes the motion,
+                 the sampler harvests the most of it) ->
                  the fixed post-chain (bg-remove -> snap -> quantize
                  -> reduce) -> game frames.
         │
         ▼
-4. QA + ITERATE  the gate judges every frame set (palette, junk,
-                 coverage, articulation/gait via the pose model,
-                 identity histogram, VLM description).  On
-                 REJECTION the pipeline regenerates itself with a
-                 varied seed and prompt-variant — fixed budget,
-                 zero manual calls.  One command, one QA_REPORT.md.
+4. QA + ITERATE  ONE judge (gait + articulation + identity +
+                 palette/junk/coverage + VLM) runs in the retry loop
+                 AND the final report — two judges disagreeing once
+                 (a set passing the loop then dying in the report)
+                 is how "almost right" ships.  On REJECTION the
+                 pipeline regenerates itself with a varied seed and
+                 prompt-variant — fixed budget, zero manual calls.
+                 One command, one QA_REPORT.md, one QA_GIFS/ gallery
+                 (approved vs rejected).
 ```
 
 ## Why not the old approaches
