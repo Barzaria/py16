@@ -88,6 +88,7 @@ import os
 import random
 import subprocess
 import tempfile
+import warnings
 from pathlib import Path
 
 try:
@@ -296,6 +297,15 @@ def _driver_request(request):
 class SubprocessBackend:
     """Run the Stable Diffusion driver script in its own venv.
 
+    .. deprecated::
+        The bundled in-process SD runtime duplicates the work of a
+        Stable Diffusion server (ComfyUI / AUTOMATIC1111-family) on
+        the same machine.  Point py16 at a running SD server instead
+        (``PY16_SD_SERVER=http://host:8188`` or ``--server URL`` ->
+        :class:`ServerBackend`); the server path is the primary path
+        going forward.  This backend remains functional for existing
+        workflows until removal.
+
     Writes the request JSON to a temp file and runs
     ``<venv>/bin/python <driver> --request req.json --outdir tmpdir``.
     The driver prints ONE JSON line on stdout:
@@ -308,6 +318,12 @@ class SubprocessBackend:
     """
 
     def __init__(self, sd_venv=None, driver=None):
+        warnings.warn(
+            "SubprocessBackend (the bundled local SD driver) is "
+            "deprecated: it duplicates a Stable Diffusion server's "
+            "work.  Use ServerBackend via PY16_SD_SERVER/--server "
+            "(ComfyUI or AUTOMATIC1111-family) instead.",
+            DeprecationWarning, stacklevel=2)
         self.venv = (sd_venv
                      or os.environ.get("PY16_SD_VENV")
                      or DEFAULT_SD_VENV)
@@ -377,17 +393,20 @@ NO_BACKEND_MESSAGE = """no Stable Diffusion backend available.
 
 def pick_backend(kind="auto", server_url=None, checkpoint=None,
                  sd_venv=None, driver=None):
-    """Choose one of the three EQUAL generation paths.
+    """Choose the generation backend.
 
     'fake'       -> FakeBackend (explicit only)
-    'subprocess' -> SubprocessBackend(sd_venv, driver), forced
     'server'     -> ServerBackend(server_url or env PY16_SD_SERVER,
-                                  checkpoint), forced
+                                  checkpoint), forced - the PRIMARY
+                                  path: your own SD server on the LAN
+    'subprocess' -> SubprocessBackend(sd_venv, driver), forced
+                    (DEPRECATED - the bundled SD runtime duplicates
+                    the server's work; kept for existing workflows)
     'auto'       -> server when a server URL is configured and
-                    detect_server() succeeds, else subprocess when the
-                    local driver is available, else RuntimeError naming
-                    both setup options (never a silent fallback to fake
-                    art).
+                    detect_server() succeeds, else subprocess when
+                    the local driver is available (deprecation
+                    warning), else RuntimeError naming both setup
+                    options (never a silent fallback to fake art).
     """
     if kind == "fake":
         return FakeBackend()
@@ -404,6 +423,12 @@ def pick_backend(kind="auto", server_url=None, checkpoint=None,
     if kind == "auto":
         if url and detect_server(url):
             return ServerBackend(url, checkpoint=checkpoint)
+        warnings.warn(
+            "pick_backend('auto') falling back to the deprecated "
+            "SubprocessBackend (bundled SD runtime).  Set "
+            "PY16_SD_SERVER=http://host:8188 to generate through your "
+            "Stable Diffusion server instead.",
+            DeprecationWarning, stacklevel=2)
         probe = SubprocessBackend(sd_venv=sd_venv, driver=driver)
         if probe.available():
             return probe

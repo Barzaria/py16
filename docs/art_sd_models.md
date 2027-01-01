@@ -1,5 +1,15 @@
 # py16 art pipeline — diffusion model provenance & release-fitness record
 
+> **DEPRECATED PATH.**  The bundled in-process SD runtime described
+> here (the subprocess driver + these downloaded models) duplicates
+> the work of a Stable Diffusion server on the same machine.  The
+> primary path is now `py16.artserver.ServerBackend`: point py16 at a
+> running ComfyUI or AUTOMATIC1111-family server
+> (`PY16_SD_SERVER=http://host:8188` or `--server URL`).  This record
+> stays as provenance for the models and the verification artifacts;
+> the runtime path it describes remains functional for existing
+> workflows until removal.
+
 Date: 2026-12-31 · Track F (SD-venv side) · Companion code: `py16/scripts/art_sd_driver.py`
 
 This is the release-fitness provenance record for the pixel-art diffusion stack used by

@@ -7,6 +7,20 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Deprecated
+
+- **Bundled local SD runtime** (`py16.artgen.SubprocessBackend` +
+  `scripts/art_sd_driver.py` + the downloaded models in
+  `docs/art_sd_models.md`): it duplicates the work of a Stable
+  Diffusion server on the same machine.  Generate through a running
+  SD server instead — `PY16_SD_SERVER=http://host:8188` or
+  `--server URL` (`py16.artserver.ServerBackend`; ComfyUI or an
+  AUTOMATIC1111-family server), now the primary generation path.
+  The local path keeps working for existing workflows and emits a
+  `DeprecationWarning` when constructed (including `pick_backend`
+  auto-fallback); `py16 art sd --check` and `--backend` help label
+  it deprecated.  Removal in a future release.
+
 ### Added
 
 - **`docs/game_dev_practices.md`**: first-shot checklists for game

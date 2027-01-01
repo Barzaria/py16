@@ -210,10 +210,12 @@ def _cmd_run(argv):
 def _cmd_art_sd_check(server_url):
     """`py16 art sd --check` doctor: report which generation paths are
     available right now - server (URL, detected family, reachable or
-    not), local driver (venv+driver found or not, the missing env var
-    named), fake (always available) - plus a one-line hint for
-    enabling each missing one. Reuses detect_server() and
+    not), local driver (DEPRECATED; venv+driver found or not, the
+    missing env var named), fake (always available) - plus a one-line
+    hint for enabling each missing one. Reuses detect_server() and
     SubprocessBackend.available(); exit 0 always."""
+    import warnings
+
     from py16 import artgen
     from py16.artserver import detect_server
 
@@ -232,10 +234,15 @@ def _cmd_art_sd_check(server_url):
             print(f"  server       : unreachable - {url} did not answer "
                   "as ComfyUI or an AUTOMATIC1111-family server - "
                   "check the URL and that the server is running")
-    probe = artgen.SubprocessBackend()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        probe = artgen.SubprocessBackend()
     if probe.available():
-        print(f"  local driver : available - PY16_SD_VENV={probe.venv!r}, "
+        print(f"  local driver : available but DEPRECATED - "
+              f"PY16_SD_VENV={probe.venv!r}, "
               f"PY16_SD_DRIVER={probe.driver!r}")
+        print("                 (bundled SD runtime duplicates a "
+              "server's work; prefer the server path above)")
     else:
         missing = []
         if not os.path.isfile(probe.python_bin()):
@@ -243,11 +250,11 @@ def _cmd_art_sd_check(server_url):
         if not os.path.isfile(probe.driver):
             missing.append(f"PY16_SD_DRIVER={probe.driver!r} "
                            "(needs the script)")
-        print("  local driver : not available - missing "
+        print("  local driver : not available (DEPRECATED) - missing "
               + " and ".join(missing))
-        print("                 hint: use the bundled local driver: set "
-              "PY16_SD_VENV + PY16_SD_DRIVER and download the models "
-              "(docs/art_sd_models.md)")
+        print("                 hint: prefer the server path above; the "
+              "bundled local driver is deprecated (models and setup "
+              "record: docs/art_sd_models.md)")
     print("  fake         : available - deterministic placeholder art "
           "(--backend fake)")
     return 0
@@ -276,13 +283,14 @@ def _cmd_art_sd(argv):
         description="Deterministic art generation (sprite sheets, "
                     ".p16img, .p16canvas, .p16 carts).",
         epilog=(
-            "generation paths (equal options):\n"
-            "  (a) point at your own SD server: set "
+            "generation paths:\n"
+            "  (a) PRIMARY: point at your own SD server: set "
             "PY16_SD_SERVER=http://host:8188 or pass --server URL "
             "(ComfyUI or AUTOMATIC1111-family)\n"
-            "  (b) or use the bundled local driver: set PY16_SD_VENV "
-            "+ PY16_SD_DRIVER and download the models "
-            "(docs/art_sd_models.md)\n"
+            "  (b) DEPRECATED: the bundled local driver "
+            "(--backend subprocess; PY16_SD_VENV + PY16_SD_DRIVER, "
+            "models in docs/art_sd_models.md) - it duplicates a "
+            "server's work; prefer (a)\n"
             "  --backend fake generates deterministic placeholder art "
             "(explicit only); --check reports what is available now."),
         formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -347,10 +355,12 @@ def _cmd_art_sd(argv):
     p.add_argument("--backend",
                    choices=("auto", "fake", "subprocess", "server"),
                    default="auto",
-                   help="fake = FakeBackend; subprocess = bundled local "
-                        "SD driver; server = SD server on your network "
-                        "(--server / PY16_SD_SERVER); auto = server when "
-                        "one is configured and reachable, else the local "
+                   help="fake = FakeBackend; server = SD server on your "
+                        "network (--server / PY16_SD_SERVER) - the "
+                        "primary path; subprocess = bundled local SD "
+                        "driver - DEPRECATED (duplicates a server's "
+                        "work); auto = server when one is configured "
+                        "and reachable, else the deprecated local "
                         "driver when venv+driver exist, else fail (never "
                         "silently fakes)")
     p.add_argument("--server", default=None, metavar="URL",

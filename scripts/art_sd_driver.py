@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 """art_sd_driver.py -- standalone diffusion backend driver for the py16 art pipeline.
 
+.. deprecated::
+    The bundled in-process SD runtime (this script + SubprocessBackend +
+    the downloaded models in docs/art_sd_models.md) duplicates the work
+    of a Stable Diffusion server on the same machine.  Generate through
+    a running SD server instead (PY16_SD_SERVER=http://host:8188 or
+    --server URL -> py16.artserver.ServerBackend; ComfyUI or an
+    AUTOMATIC1111-family server).  This driver remains functional for
+    existing workflows until removal.
+
 Runs ONLY inside a diffusion-capable Python (the ComfyUI venv: torch 2.7.1+cu126,
 diffusers 0.34.0).  It is a subprocess of the engine and MUST NOT import py16:
 stdlib + PIL + model runtimes only.  The engine venv itself has no torch.

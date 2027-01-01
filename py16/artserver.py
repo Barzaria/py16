@@ -5,11 +5,12 @@ LAN Stable Diffusion server backend for the py16 art suite: point the
 software at your own SD server on your home network (ComfyUI or an
 AUTOMATIC1111-family server: A1111, SD.Next, Forge) and generate game
 art with zero extra setup - no models downloaded for py16, no separate
-venv, plain stdlib HTTP (urllib) only. The bundled local path
-(py16.artgen.SubprocessBackend + scripts/art_sd_driver.py + downloaded
-local models, see docs/art_sd_models.md) stays a fully supported, equal
-option: this module is an ADDITIONAL generation path, not a
-replacement. If a server's API changes and things break, that is
+venv, plain stdlib HTTP (urllib) only.  This is the PRIMARY generation
+path.  The bundled local path (py16.artgen.SubprocessBackend +
+scripts/art_sd_driver.py + downloaded local models, see
+docs/art_sd_models.md) is DEPRECATED - it duplicates the work of a
+Stable Diffusion server - and remains only for existing workflows
+until removal.  If a server's API changes and things break, that is
 accepted - clear errors naming the URL and endpoint are the mitigation.
 
 API::
