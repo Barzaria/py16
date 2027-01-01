@@ -907,8 +907,15 @@ class ServerBackend:
         budget = POLL_TIMEOUT_S if budget is None else budget
         deadline = time.monotonic() + budget
         while time.monotonic() < deadline:
-            data = _http_json("GET", _join(self.url, endpoint),
-                              timeout=DETECT_TIMEOUT_S)
+            # a transient GET blip must NOT kill a multi-minute video
+            # run: swallow round-trip errors and keep polling until
+            # the budget actually expires
+            try:
+                data = _http_json("GET", _join(self.url, endpoint),
+                                  timeout=DETECT_TIMEOUT_S)
+            except RuntimeError:
+                time.sleep(0.5)
+                continue
             entry = data.get(pid) if isinstance(data, dict) else None
             if isinstance(entry, dict):
                 status = entry.get("status")
