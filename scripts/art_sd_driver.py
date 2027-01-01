@@ -599,11 +599,15 @@ def generate_sdxl(req, models_dir, outdir):
     log(f"sdxl: base = {desc}")
 
     lora = models_dir / "pixel-art-xl" / "pixel-art-xl.safetensors"
-    if not lora.is_file():
-        raise RuntimeError(f"pixel-art-xl LoRA missing: {lora}")
-    pipe.load_lora_weights(str(lora.parent), weight_name=lora.name,
-                           adapter_name="pixel-art-xl")
-    pipe.set_adapters(["pixel-art-xl"], adapter_weights=[1.0])  # scale 1.0
+    if os.environ.get("PY16_SD_PIXEL_LORA", "1") == "0":
+        log("sdxl: pixel-art LoRA disabled (PY16_SD_PIXEL_LORA=0) - "
+            "base-model output; the pixel look comes from the scale-down")
+    else:
+        if not lora.is_file():
+            raise RuntimeError(f"pixel-art-xl LoRA missing: {lora}")
+        pipe.load_lora_weights(str(lora.parent), weight_name=lora.name,
+                               adapter_name="pixel-art-xl")
+        pipe.set_adapters(["pixel-art-xl"], adapter_weights=[1.0])  # scale 1.0
     # Uniform fp16 while the weights are still on CPU, then move to GPU:
     # from_single_file can leave a component in fp32, and paying that
     # conversion on the card blows a 12 GB budget.
@@ -697,7 +701,8 @@ def generate_sdxl(req, models_dir, outdir):
                 anchor_img = out
 
         if out.size != (req["width"], req["height"]):
-            out = majority_downscale(out, req["width"], req["height"])
+            out = majority_downscale(out, req["width"], req["height"],
+                                    max_colors=max(8, req["width"] // 8))
         paths.append(save_frame(out, outdir, i))
     return paths
 
