@@ -1,0 +1,236 @@
+# Game-dev practices — sprites, tiles, animation, verification
+
+Field-tested rules for building games on py16.  Everything here was
+learned the hard way while building the **Kitty Escape** demo
+(`games/kitty_escape.py` + `games/gen_kitty_art.py` in the
+`py16-game-dev` project) and is written as first-shot checklists:
+walk cycles, tiles, and sprites are basic functionality and there is
+no reason to get them wrong twice.
+
+Provenance per section: each rule names the failure it prevents.
+
+---
+
+## 1. How sprites work
+
+### 1.1 One master sheet, packed ahead of time
+
+`load_spritesheet(png)` **ignores PNG alpha and overwrites the sheet
+rect at the origin** (clamped to 256×256).  Consequences:
+
+- A game loads **one** pre-packed `256×256` master sheet at startup.
+  Loading a second image clobbers the first one's top-left region.
+- The sheet's **background color is the transparency sentinel**:
+  palette index 0 `(0,0,0)`, the engine's default `palt` colorkey.
+  Pack transparent regions as index 0.
+- Opaque art must **never** quantize to index 0 — a dark outline that
+  lands on the sentinel becomes a hole.  Remap opaque near-black
+  pixels to the nearest non-zero palette entry at pack time (the same
+  problem `artgen.write_p16img` solves with `opaque_skip`; sheets
+  have no such switch, so the packer must do it).  Critical for dark
+  props like asphalt.
+- Record every frame's slot id + size in a sidecar manifest
+  (`kitty_slots.json` pattern) so game code never hardcodes pixel
+  math.  Animation lists go there too.
+
+### 1.2 Multi-slot cels
+
+`spr(sid, x, y, w, h, flip_x, flip_y)` draws a `w×h` block of 8×8
+slots starting at the slot origin of `sid`.  A 32×32 character frame
+is `spr(sid, x, y, 4, 4)`.  Keep frame edges slot-aligned (multiples
+of 8) when packing.
+
+**Gotcha:** `py16.anims` entries are bare sprite-id lists — they do
+**not** know frame sizes, and `anim()` draws 1×1 slots only.  For
+multi-slot frames resolve the id with `anim_frame(name, tick)` and
+call `spr(id, x, y, w, h)` yourself.
+
+### 1.3 Facing convention
+
+Generate all character art **facing right**; the game flips
+(`flip_x=True`) only when moving left.  Two reasons to enforce this in
+the packer rather than trusting prompts:
+
+- SDXL ignores "facing right" in prompts roughly half the time.
+- If one animation comes out mirrored, the character moon-walks.
+
+Normalize at **pack time**: a per-frame `flip` list in the manifest,
+applied to the cached frames when the sheet is packed (a re-pack is
+free; regeneration is not).  Then check the game's flip logic matches
+— draw calls flip on `moving left`, not `moving right`.
+
+---
+
+## 2. Walk animations (get them right the first time)
+
+A walk/run cycle must be **the same character in different poses**.
+The failure mode is silent: frame sets come back looking plausible in
+isolation but are actually different creatures, or near-identical
+frames that read as shimmering rather than walking.
+
+### 2.1 Identity: anchored chains, never independent frames
+
+- **Independent per-frame generation cannot animate a character.**
+  A 4-frame "run cycle" comes back as four different animals; a walk
+  as several different people.  (Pixel-sprite-diffusion/psd16 frames
+  are independent generations: perfect for a heart icon, wrong for a
+  walk cycle.)
+- Use **sdxl img2img anchor chains**: ONE base prompt + ONE seed per
+  character.  Frame 0 of every request is then byte-identical (the
+  seed contract), and each pose is `frames=2, anchor="img2img"`
+  keeping frame 1 — every frame poses the same character.
+- Candidate selection shifts the request seed (`seed+10000*c`), so it
+  must run **once per identity** and every later request pins the
+  CHOSEN seed.  Run candidates per asset and identity breaks.
+- Shape and posture live in the base prompt: "cute chibi ... round
+  simple mascot shape, big head, short stubby legs" plus drift
+  negatives ("curvy, humanoid body, realistic anatomy" for animals;
+  "hunched, slouched, leaning forward" for people).  SDXL defaults to
+  curvy/hunched figures unless told otherwise.
+
+### 2.2 Gait: explicit phases, real denoise
+
+- Vague suffixes ("running pose, legs stretched") + low denoise
+  (< ~0.55) produce frames that cling to the anchor pose: the strip
+  **shimmers** instead of walking.
+- Name the phases explicitly — contact / pass / contact-opposite /
+  pass: "left legs forward and right legs back, stride fully
+  extended" → "all legs passing close together under the body, stride
+  collected" → mirrored → collected.  Raise img2img denoise to
+  **~0.62** so the pose actually moves (identity survives: it is
+  still the shared anchor driving the img2img).
+- Order matters: alternating extended/collected at the target fps
+  reads as a stride; four extended frames read as shaking.
+- 4 frames @ ~8fps reads as a run; 2 frames @ ~6fps as a walk.
+
+### 2.3 Verify before shipping (see §4)
+
+Never accept a walk cycle from a thumbnail: build the labeled contact
+sheet and confirm (a) same character every frame, (b) phases visibly
+differ, (c) all frames face the same way.
+
+---
+
+## 3. How tiles work
+
+### 3.1 Tiles are full-bleed textures
+
+- Prompt for **seamless edge-to-edge texture** ("flat vibrant colors,
+  simple clean shapes, seamless edge to edge game texture"), never
+  "sprite/character/tile with border" language.
+- **No outlines on tiles.**  An outlined tile reads as a grid of gaps
+  between tiles in-game.  Keep outline language for characters only.
+- Generator models (psd16 especially) render art **centered on a
+  backdrop**.  That margin becomes the "small space between all the
+  tiles" bug.  Post-process: detect the border-ring backdrop color,
+  crop to the content bbox, nearest-resize back to the tile size
+  (the `fill` step in `gen_kitty_art.py`).
+- Subject tiles (window, ladder, crate) legitimately keep margins —
+  they are objects sitting on a surface, not textures.  Texture tiles
+  (brick, asphalt, sidewalk, shingles) get the `fill` treatment.
+
+### 3.2 Tiles that characters pass through
+
+Ladder/platform tiles need explicit collision semantics.  The safe
+recipe (and the bug it prevents):
+
+- A ladder tile never blocks sideways; it is **one-way from above**
+  (standable) and climbable; pressing Down drops through.
+- **The one-way catch must only fire when the feet enter the tile
+  from above** (`prev_feet <= tile_top + ε` before the move).
+  Unconditional catching is the "cat shoots up the ladder" bug: any
+  movement while overlapping a ladder column — just walking past it —
+  snaps the character up one rung per frame, because every rung tile
+  acts as a floor.  Write the regression test first
+  (`spikes/ladder_exit_smoke.py` pattern: walk through the column,
+  cross the landing hole, tap sideways mid-run, fall past the pole;
+  assert no upward translation beyond a tolerance).
+- Ladder runs that pass through platform/roof rows are also **holes
+  in those platforms** — cover the "walk across the hole" case in the
+  same test.
+
+---
+
+## 4. How to verify (first-shot verification)
+
+Verification is part of the art/asset pipeline, not an afterthought.
+
+### 4.1 Contact-sheet QA after every bake
+
+Compose all frames of one character into a labeled grid at 4× zoom
+and read it before packing.  Checklist:
+
+- [ ] Same identity across all frames of an animation (markings,
+      proportions, palette).
+- [ ] Gait phases visibly distinct (no shimmer set).
+- [ ] All frames face the same direction.
+- [ ] No stray artifacts (scribbles, second figures, red shapes).
+- [ ] Tiles are edge-to-edge; no backdrop margins on textures.
+
+Automatable parts (fill ratio, facing asymmetry) can be scored, but
+the eye is the final judge — see §4.2.
+
+### 4.2 Scoring is a hint, not a verdict
+
+`artgen.score_frame` rewards a single dominant centered subject.  It
+misfires at small sizes and on thin standing figures (a perfectly good
+walking human scores ~0.2) and cannot see gait or identity.  Use it to
+rank candidates; treat warnings as "look at this frame", never as
+automatic rejection.
+
+### 4.3 Drive the real game loop with a scripted bot
+
+Headless smoke runs (`--frames`) prove the game boots; they do not
+prove it **plays**.  A waypoint-driven input-injection bot — monkey-
+patch `py16.btn`/`btnp`, walk the real `update()`/`draw()` through the
+full route, screenshot checkpoints, assert the end state — catches
+physics bugs that unit tests miss (the ladder ratchet above, jump-cut
+eating taps, grounded flicker eating jumps).  Keep it in `spikes/`,
+exit nonzero on failure.
+
+### 4.4 Determinism
+
+`--hashes` must match across two runs for the same seed.  Any
+divergence is a bug in the game (unseeded randomness) or the engine.
+The art side is covered by pinned seeds: re-running the generator
+reproduces the sheet byte-for-byte on a fixed GPU/software stack.
+
+---
+
+## 5. Graphics system-level requirements (engine gaps to watch)
+
+Practices above work with today's engine; these are the sharp edges to
+remember or fix upstream:
+
+| Seam | Today | Requirement it suggests |
+|---|---|---|
+| `load_spritesheet` | ignores alpha, overwrites rect at origin | alpha-aware loading or merge mode would kill the sentinel convention |
+| Transparency | single colorkey (`palt`), sentinel = index 0 | opaque-pixel remap belongs in the packer; a `sheet_import` with `opaque_skip` would make it standard |
+| `anims` | no frame size; `anim()` draws 1×1 slots | size metadata in anim entries |
+| Full-screen art | no blit API; load the sheet + one giant cel (`spr(0,0,0,32,28)`) | a `.p16canvas` loader in the cart API |
+| One-way tiles | game-side collision code | an engine one-way platform primitive with the prev-feet guard |
+| Note DSL | `sfx_from_notes` range stops at MIDI-ish 63 (no e5+) | document the range in the API |
+
+---
+
+## Quick checklists
+
+**New character animation**
+1. One base prompt + one seed; anchor candidates once; pin chosen seed.
+2. Explicit gait phases; denoise ~0.62; 4 frames run / 2 frames walk.
+3. Shape + posture language and drift negatives in the base prompt.
+4. Contact-sheet QA: identity, phases, facing.  Flip list if needed.
+5. Repack; scripted bot playtest.
+
+**New tile set**
+1. Seamless-edge-to-edge prompts; no outline language.
+2. `fill` crop for textures; margins OK for object tiles only.
+3. Ladder/platform tiles: one-way from above only (prev-feet guard),
+   sideways-transparent; regression-test the contact cases.
+4. Contact-sheet QA at 4×: no gaps, no margins on textures.
+
+**Before calling it done**
+1. Contact sheet reviewed by eye.
+2. Scripted bot completes the route (final state asserted).
+3. `--hashes` deterministic across two runs.
+4. Both endings/screens reachable and rendering.

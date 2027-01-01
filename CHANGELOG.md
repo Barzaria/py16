@@ -9,6 +9,18 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`docs/game_dev_practices.md`**: first-shot checklists for game
+  graphics, distilled from building the Kitty Escape demo.  Covers how
+  sprites work (one master sheet, transparency sentinel, multi-slot
+  cels, facing convention), walk/run animation (sdxl img2img anchor
+  chains for character identity, explicit gait phases + denoise for
+  real strides — never independent per-frame generation), tiles
+  (seamless full-bleed prompts, no outlines, crop the generator's
+  backdrop margin; one-way ladder/platform tiles need the prev-feet
+  guard or characters ratchet up the column), and verification
+  (contact-sheet QA, score_frame as hint-only, scripted input-injection
+  bots playing the real loop, `--hashes` determinism).  Plus a table of
+  engine seams each rule works around.
 - **SD-server interoperability**: `py16 art sd --server http://host:8188`
   (or `PY16_SD_SERVER`) generates through the user's own Stable Diffusion
   server — ComfyUI or AUTOMATIC1111-family (A1111, SD.Next, Forge) —
