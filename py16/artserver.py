@@ -84,8 +84,11 @@ EXECUTION SHAPES::
             graph (node ids = '1'.. in wire order)::
 
               CheckpointLoaderSimple {ckpt_name}
-              CLIPTextEncode {text: prompt,        clip: ckpt[1]}
-              CLIPTextEncode {text: negative,      clip: ckpt[1]}
+              [LoraLoader {lora_name, strengths} - only when the
+               request carries 'lora'; its model/clip outputs replace
+               ckpt[0]/ckpt[1] everywhere downstream]
+              CLIPTextEncode {text: prompt,        clip: clip_src[1]}
+              CLIPTextEncode {text: negative,      clip: clip_src[1]}
               EmptyLatentImage {width: 512, height: 512}   (txt2img)
               LoadImage -> VAEEncode {vae: ckpt[2]}        (img2img)
               KSampler {seed: seed+i, steps, cfg, denoise,
@@ -323,6 +326,7 @@ class ServerBackend:
         h = int(request["height"])
         native = _native_size(w, h)
         ckpt = self._pick_checkpoint(str(request.get("model", "")))
+        lora = self._parse_lora(request.get("lora"))
         frames_native = []
         for i in range(n):
             spec = {
@@ -332,6 +336,7 @@ class ServerBackend:
                 "steps": int(request["steps"]),
                 "cfg": float(request["cfg"]),
                 "ckpt": ckpt,
+                "lora": lora,
                 "native": native,
             }
             if anchor == "none" or i == 0:
@@ -502,6 +507,38 @@ class ServerBackend:
                 return str(name)
         return str(names[0])
 
+    def _pick_comfy_lora(self, name):
+        """Resolve a LoRA name against /object_info/LoraLoader; exact
+        or case-insensitive substring match.  A wrong name must fail
+        loudly with the server's real list, not silently generate
+        unstyled art."""
+        endpoint = "/object_info/LoraLoader"
+        data = _http_json("GET", _join(self.url, endpoint),
+                          timeout=DETECT_TIMEOUT_S)
+        try:
+            names = data["LoraLoader"]["input"]["required"][
+                "lora_name"][0]
+        except (KeyError, IndexError, TypeError):
+            raise _shape_error(
+                self.url, endpoint,
+                "{'LoraLoader': {'input': {'required': {'lora_name': "
+                "[[<names>...], ...]}}}}") from None
+        if not isinstance(names, list) or not names:
+            raise RuntimeError(
+                f"py16.artserver: {self.url}{endpoint} lists no LoRA "
+                f"models - install the LoRA on the server "
+                f"(ComfyUI/models/loras/) or drop the 'lora' key")
+        for cand in names:
+            if str(cand) == name:
+                return str(cand)
+        low = name.lower()
+        for cand in names:
+            if low in str(cand).lower():
+                return str(cand)
+        raise RuntimeError(
+            f"py16.artserver: LoRA {name!r} not on this server - "
+            f"available: {names}")
+
     # ------------------------------------------------------------------
     # comfyui family
     # ------------------------------------------------------------------
@@ -548,6 +585,25 @@ class ServerBackend:
                 out[key] = _spec_default(node, key, spec)
         return out
 
+    def _parse_lora(self, raw):
+        """request['lora'] -> {'name', 'strength_model', 'strength_clip'}
+        or None.  Accepts a plain string (name, strengths 1.0) or a
+        dict.  A style LoRA must be LOADED through the API, not
+        prompted for - that is the whole point of the key."""
+        if raw is None:
+            return None
+        if isinstance(raw, str):
+            raw = {"name": raw}
+        name = str(raw.get("name") or "").strip()
+        if not name:
+            raise ValueError("py16.artserver: lora.name must be a "
+                             "non-empty string")
+        return {
+            "name": name,
+            "strength_model": float(raw.get("strength_model", 1.0)),
+            "strength_clip": float(raw.get("strength_clip", 1.0)),
+        }
+
     def _comfy_graph(self, spec, init_name=None, hint_name=None,
                      preproc=None, denoise=1.0):
         """Build the /prompt graph as {'1': {class_type, inputs}, ...}
@@ -561,10 +617,22 @@ class ServerBackend:
             return nid
 
         ckpt = node("CheckpointLoaderSimple", ckpt_name=spec["ckpt"])
+        model_src, clip_src = [ckpt, 0], [ckpt, 1]
+        if spec.get("lora"):
+            lora = spec["lora"]
+            lora_id = node("LoraLoader",
+                           **self._fill_inputs(
+                               "LoraLoader",
+                               {"model": [ckpt, 0], "clip": [ckpt, 1],
+                                "lora_name": self._pick_comfy_lora(
+                                    lora["name"]),
+                                "strength_model": lora["strength_model"],
+                                "strength_clip": lora["strength_clip"]}))
+            model_src, clip_src = [lora_id, 0], [lora_id, 1]
         pos = node("CLIPTextEncode", text=spec["prompt"],
-                   clip=[ckpt, 1])
+                   clip=clip_src)
         neg = node("CLIPTextEncode", text=spec["negative"],
-                   clip=[ckpt, 1])
+                   clip=clip_src)
         if init_name is None:
             lat = node("EmptyLatentImage", width=spec["native"],
                        height=spec["native"], batch_size=1)
@@ -588,7 +656,7 @@ class ServerBackend:
                  "strength": 1.0, "start_percent": 0.0,
                  "end_percent": 1.0}))
             positive, negative = [apply_id, 0], [apply_id, 1]
-        smp = node("KSampler", model=[ckpt, 0], positive=positive,
+        smp = node("KSampler", model=model_src, positive=positive,
                    negative=negative, latent_image=[lat, 0],
                    seed=spec["seed"], steps=spec["steps"],
                    cfg=spec["cfg"], sampler_name="euler",
@@ -684,8 +752,15 @@ class ServerBackend:
     # a1111 family
     # ------------------------------------------------------------------
     def _a1111_base(self, spec):
+        prompt = spec["prompt"]
+        if spec.get("lora"):
+            lora = spec["lora"]
+            # a1111-native LoRA syntax; the extension injects the
+            # weights at parse time
+            prompt += (f" <lora:{lora['name']}:"
+                       f"{lora['strength_model']}:{lora['strength_clip']}>")
         return {
-            "prompt": spec["prompt"],
+            "prompt": prompt,
             "negative_prompt": spec["negative"],
             "width": spec["native"], "height": spec["native"],
             "steps": spec["steps"], "cfg_scale": spec["cfg"],

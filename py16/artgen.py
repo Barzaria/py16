@@ -12,7 +12,19 @@ REQUEST CONTRACT (fixed, shared with scripts/art_sd_driver.py)::
     {'model': 'psd16'|'sdxl'|'fake', 'prompt': str, 'negative': str,
      'width': int, 'height': int, 'frames': int, 'seed': int,
      'steps': int, 'cfg': float, 'anchor': 'none'|'img2img'|'pose',
-     'driving': [str, ...]}        # OPTIONAL - see below
+     'driving': [str, ...],        # OPTIONAL - see below
+     'lora': {...} | str}          # OPTIONAL - see below
+
+``lora`` is OPTIONAL (key absent = no LoRA).  Value is a name string
+or {'name': str, 'strength_model': float = 1.0,
+'strength_clip': float = 1.0}.  It asks the server to LOAD a style
+LoRA rather than prompting for a style - the tooling loads style,
+it never hand-tweaks art.  ServerBackend honors it (ComfyUI:
+LoraLoader spliced after the checkpoint; a1111 family: native
+<lora:name:model:clip> prompt syntax).  A name the server does not
+list raises RuntimeError naming the available LoRAs - it never
+silently generates unstyled art.  FakeBackend and the DEPRECATED
+local driver ignore the key.
 
 ``driving`` is OPTIONAL and included in the request JSON ONLY when
 non-empty (the default request keeps the exact 10-key shape). It is a

@@ -143,6 +143,7 @@ def _running(routes):
 def _comfy_routes(ckpt_names=("base.safetensors", "sdxlBig.safetensors"),
                   preproc=False,
                   cn_models=("control_openpose.safetensors",),
+                  lora_names=("pixel-art-xl.safetensors",),
                   colors=COLORS):
     """Canned ComfyUI. Each /prompt submission k (1-based) resolves to
     /history/pid{k} -> out{k-1}.png -> /view returns colors[k-1]."""
@@ -158,6 +159,12 @@ def _comfy_routes(ckpt_names=("base.safetensors", "sdxlBig.safetensors"),
                                            "max": 10.0, "step": 0.01}],
                     "start_percent": ["FLOAT", {"default": 0.0}],
                     "end_percent": ["FLOAT", {"default": 1.0}]}}},
+            "LoraLoader": {
+                "input": {"required": {
+                    "model": ["MODEL"], "clip": ["CLIP"],
+                    "lora_name": [["pixel-art-xl.safetensors"]],
+                    "strength_model": ["FLOAT", {"default": 1.0}],
+                    "strength_clip": ["FLOAT", {"default": 1.0}]}}},
         }
         if preproc:
             table["DWPreprocessor"] = {
@@ -175,6 +182,11 @@ def _comfy_routes(ckpt_names=("base.safetensors", "sdxlBig.safetensors"),
     def cn_info(stub, body):
         spec = {"ControlNetLoader": {"input": {"required": {
             "control_net_name": [list(cn_models), {"tooltip": "x"}]}}}}
+        return 200, "application/json", json.dumps(spec).encode()
+
+    def lora_info(stub, body):
+        spec = {"LoraLoader": {"input": {"required": {
+            "lora_name": [list(lora_names), {"tooltip": "x"}]}}}}
         return 200, "application/json", json.dumps(spec).encode()
 
     def prompt(stub, body):
@@ -211,6 +223,7 @@ def _comfy_routes(ckpt_names=("base.safetensors", "sdxlBig.safetensors"),
         ("GET", "/object_info"): object_info,
         ("GET", "/object_info/CheckpointLoaderSimple"): ckpt_info,
         ("GET", "/object_info/ControlNetLoader"): cn_info,
+        ("GET", "/object_info/LoraLoader"): lora_info,
         ("POST", "/prompt"): prompt,
         ("GET", "/history/*"): history_prefix,
         ("GET", "/view"): view,
@@ -329,6 +342,82 @@ def test_comfy_txt2img_graph_and_seeds():
                      _graph_klass(g, "CLIPTextEncode")]
             assert "red potion, pixel art" in texts        # + psd16 suffix
             assert "blurry" in texts
+
+
+# ======================================================================
+# LoRA loading (style is LOADED through the API, never prompted for)
+# ======================================================================
+def test_comfy_lora_splices_loader():
+    routes, _ = _comfy_routes()
+    with _running(routes) as stub:
+        be = ServerBackend(stub.url)
+        be.render(_req(lora={"name": "pixel-art-xl.safetensors",
+                             "strength_model": 0.8, "strength_clip": 0.6}))
+        g = stub.json_bodies("POST", "/prompt")[0]["prompt"]
+        (lor_id, lor), = _graph_klass(g, "LoraLoader")
+        assert lor["inputs"]["lora_name"] == "pixel-art-xl.safetensors"
+        assert lor["inputs"]["strength_model"] == 0.8
+        assert lor["inputs"]["strength_clip"] == 0.6
+        (ckpt_id, _), = _graph_klass(g, "CheckpointLoaderSimple")
+        assert lor["inputs"]["model"] == [ckpt_id, 0]
+        assert lor["inputs"]["clip"] == [ckpt_id, 1]
+        # downstream model/clip MUST come from the LoRA, not the ckpt
+        (smp_id, smp), = _graph_klass(g, "KSampler")
+        assert smp["inputs"]["model"] == [lor_id, 0]
+        for _, n in _graph_klass(g, "CLIPTextEncode"):
+            assert n["inputs"]["clip"] == [lor_id, 1]
+        # vae stays on the checkpoint
+        (_, dec), = _graph_klass(g, "VAEDecode")
+        assert dec["inputs"]["vae"] == [ckpt_id, 2]
+
+
+def test_comfy_lora_str_shorthand_defaults_full_strength():
+    routes, _ = _comfy_routes()
+    with _running(routes) as stub:
+        be = ServerBackend(stub.url)
+        be.render(_req(lora="pixel-art-xl"))
+        g = stub.json_bodies("POST", "/prompt")[0]["prompt"]
+        (_, lor), = _graph_klass(g, "LoraLoader")
+        assert lor["inputs"]["lora_name"] == "pixel-art-xl.safetensors"
+        assert lor["inputs"]["strength_model"] == 1.0
+        assert lor["inputs"]["strength_clip"] == 1.0
+
+
+def test_comfy_lora_absent_splices_nothing():
+    routes, _ = _comfy_routes()
+    with _running(routes) as stub:
+        be = ServerBackend(stub.url)
+        be.render(_req())
+        g = stub.json_bodies("POST", "/prompt")[0]["prompt"]
+        assert not _graph_klass(g, "LoraLoader")
+        (_, smp), = _graph_klass(g, "KSampler")
+        (ckpt_id, _), = _graph_klass(g, "CheckpointLoaderSimple")
+        assert smp["inputs"]["model"] == [ckpt_id, 0]
+
+
+def test_comfy_lora_unknown_name_lists_available():
+    routes, _ = _comfy_routes(lora_names=("pixel-art-xl.safetensors",))
+    with _running(routes) as stub:
+        be = ServerBackend(stub.url)
+        try:
+            be.render(_req(lora="nope.safetensors"))
+        except RuntimeError as e:
+            assert "nope.safetensors" in str(e)
+            assert "pixel-art-xl.safetensors" in str(e)
+        else:
+            raise AssertionError("unknown LoRA must raise")
+
+
+def test_a1111_lora_native_prompt_syntax():
+    routes, _ = _a1111_routes()
+    with _running(routes) as stub:
+        be = ServerBackend(stub.url)
+        assert be.family == "a1111"
+        be.render(_req(lora={"name": "pixel-art-xl.safetensors",
+                             "strength_model": 0.9, "strength_clip": 0.7}))
+        body = stub.json_bodies("POST", "/sdapi/v1/txt2img")[0]
+        assert body["prompt"].endswith(
+            "<lora:pixel-art-xl.safetensors:0.9:0.7>")
 
 
 def test_a1111_txt2img_payload_and_seeds():

@@ -139,7 +139,11 @@ REQUEST_KEYS = (
     "model", "prompt", "negative", "width", "height",
     "frames", "seed", "steps", "cfg", "anchor",
 )
-OPTIONAL_KEYS = ("driving", "frame_suffix", "denoise")  # optional extras
+OPTIONAL_KEYS = ("driving", "frame_suffix", "denoise", "lora")  # optional extras
+# "lora" ({'name', 'strength_model', 'strength_clip'} or str) is
+# HONORED ONLY by the server backends (ServerBackend splices
+# LoraLoader / emits a1111 <lora:>).  The local driver IGNORES it:
+# its deprecated runtime loads no per-request LoRA.
 
 SEEDING_HELP = """\
 seeding scheme (reproducibility contract):
