@@ -456,9 +456,14 @@ class ServerBackend:
             f"'unet' explicitly")
 
     def _pick_comfy_video_clip(self, explicit):
-        """Wan text encoder: umt5 (type='wan' at load time)."""
+        """Wan text encoder: umt5 (type='wan' at load time).
+        QUANTIZED names win automatically (fp8/q4/gguf): a fp16
+        text encoder OOM-killed the box beside the 14B unet
+        (2027-01-01).  Memory-safe picks are a tooling default,
+        not a per-run choice."""
         return self._pick_comfy_named(
-            "CLIPLoader", "clip_name", explicit, ("umt5",),
+            "CLIPLoader", "clip_name", explicit,
+            ("fp8", "q4", "e4m3", "gguf", "umt5"),
             "text encoder")
 
     def _pick_comfy_video_vae(self, explicit):

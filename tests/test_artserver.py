@@ -565,6 +565,22 @@ def test_render_video_requires_start_image():
             raise AssertionError("missing keyframe must raise")
 
 
+def test_render_video_prefers_quantized_text_encoder():
+    """Memory-safe default: a fp8/q4 encoder must win over fp16 -
+    a fp16 umt5 beside the 14B unet OOM-killed the box
+    (2027-01-01)."""
+    routes, state = _comfy_video_routes(
+        clips=("umt5_xxl_fp16.safetensors",
+               "umt5_xxl_fp8_e4m3fn_scaled.safetensors"))
+    with _running(routes) as stub:
+        be = ServerBackend(stub.url)
+        be.render_video(_vid_req())
+        g = state["graphs"][0]
+        (_, clip), = _graph_klass(g, "CLIPLoader")
+        assert clip["inputs"]["clip_name"] == \
+            "umt5_xxl_fp8_e4m3fn_scaled.safetensors"
+
+
 def test_render_video_a1111_rejected():
     routes, _ = _a1111_routes()
     with _running(routes) as stub:
