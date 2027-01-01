@@ -233,6 +233,98 @@ def _comfy_routes(ckpt_names=("base.safetensors", "sdxlBig.safetensors"),
 
 
 # ----------------------------------------------------------------------
+# fake ComfyUI stub for Wan image-to-video
+# ----------------------------------------------------------------------
+def _comfy_video_routes(unets=("wan2.1-i2v-14b-480p-Q4_0.gguf",),
+                        clips=("umt5_xxl_fp16.safetensors",),
+                        vaes=("wan_2.1_vae.safetensors",),
+                        n_frames=5, colors=COLORS):
+    """Canned Wan I2V server: /prompt -> history with n_frames
+    images -> /view returns colors[i%len]."""
+    state = {"submits": 0, "uploads": [], "graphs": []}
+
+    def object_info(stub, body):
+        table = {
+            "UnetLoaderGGUF": {"input": {"required": {
+                "unet_name": [list(unets)]}}},
+            "UNETLoader": {"input": {"required": {
+                "unet_name": [["other.safetensors"]],
+                "weight_dtype": [["default"]]}}},
+            "CLIPLoader": {"input": {"required": {
+                "clip_name": [list(clips)],
+                "type": [["stable_diffusion", "wan"]]}}},
+            "VAELoader": {"input": {"required": {
+                "vae_name": [list(vaes)]}}},
+            "WanImageToVideo": {
+                "input": {"required": {
+                    "positive": ["CONDITIONING"],
+                    "negative": ["CONDITIONING"], "vae": ["VAE"],
+                    "width": ["INT"], "height": ["INT"],
+                    "length": ["INT"], "batch_size": ["INT"]},
+                    "optional": {"start_image": ["IMAGE"]}}},
+            "LoraLoader": {"input": {"required": {
+                "model": ["MODEL"], "clip": ["CLIP"],
+                "lora_name": [["pixel-art-xl.safetensors"]],
+                "strength_model": ["FLOAT", {"default": 1.0}],
+                "strength_clip": ["FLOAT", {"default": 1.0}]}}},
+        }
+        return 200, "application/json", json.dumps(table).encode()
+
+    def model_info(node, key, names):
+        def handler(stub, body):
+            spec = {node: {"input": {"required": {key: [list(names)]}}}}
+            return 200, "application/json", json.dumps(spec).encode()
+        return handler
+
+    def prompt(stub, body):
+        state["submits"] += 1
+        state["graphs"].append(json.loads(body)["prompt"])
+        return (200, "application/json",
+                json.dumps({"prompt_id": f"vpid{state['submits']}",
+                            "node_errors": {}}).encode())
+
+    def history(stub, body):
+        path = stub.log[-1]["path"]
+        k = int(path.rsplit("vpid", 1)[1])
+        imgs = [{"filename": f"vf{k - 1}_{j}.png", "subfolder": "",
+                 "type": "output"} for j in range(n_frames)]
+        entry = {f"vpid{k}": {
+            "outputs": {"9": {"images": imgs}},
+            "status": {"status_str": "success", "completed": True,
+                       "messages": []}}}
+        return 200, "application/json", json.dumps(entry).encode()
+
+    def view(stub, body):
+        name = stub.log[-1]["query"].get("filename", [""])[0]
+        j = int(name.rsplit("_", 1)[1].replace(".png", ""))
+        return 200, "image/png", _png(64, 64, colors[j % len(colors)])
+
+    def upload(stub, body):
+        state["uploads"].append(_multipart_png(body))
+        n = len(state["uploads"])
+        return (200, "application/json",
+                json.dumps({"name": f"kf_{n}.png", "subfolder": "",
+                            "type": "input"}).encode())
+
+    routes = {
+        ("GET", "/object_info"): object_info,
+        ("GET", "/object_info/UnetLoaderGGUF"): model_info(
+            "UnetLoaderGGUF", "unet_name", unets),
+        ("GET", "/object_info/CLIPLoader"): model_info(
+            "CLIPLoader", "clip_name", clips),
+        ("GET", "/object_info/VAELoader"): model_info(
+            "VAELoader", "vae_name", vaes),
+        ("GET", "/object_info/LoraLoader"): model_info(
+            "LoraLoader", "lora_name", ("pixel-art-xl.safetensors",)),
+        ("POST", "/prompt"): prompt,
+        ("GET", "/history/*"): history,
+        ("GET", "/view"): view,
+        ("POST", "/upload/image"): upload,
+    }
+    return routes, state
+
+
+# ----------------------------------------------------------------------
 # fake a1111 stub
 # ----------------------------------------------------------------------
 def _a1111_routes(ckpt_titles=("base.safetensors", "sdxlBig.safetensors"),
@@ -418,6 +510,95 @@ def test_a1111_lora_native_prompt_syntax():
         body = stub.json_bodies("POST", "/sdapi/v1/txt2img")[0]
         assert body["prompt"].endswith(
             "<lora:pixel-art-xl.safetensors:0.9:0.7>")
+
+
+# ======================================================================
+# image-to-video: the MODEL makes the motion (Wan 2.1 I2V)
+# ======================================================================
+def _vid_req(**kw):
+    req = {"prompt": "a cat running", "negative": "deformed",
+           "width": 64, "height": 64, "length": 5, "seed": 7,
+           "steps": 4, "cfg": 6.0,
+           "start_image": Image.new("RGB", (64, 64), (200, 60, 20))}
+    req.update(kw)
+    return req
+
+
+def test_comfy_render_video_graph_and_frames():
+    routes, state = _comfy_video_routes(n_frames=5)
+    with _running(routes) as stub:
+        be = ServerBackend(stub.url)
+        frames = be.render_video(_vid_req())
+        assert [f.size for f in frames] == [(64, 64)] * 5
+        assert state["uploads"], "keyframe must be uploaded"
+        g = state["graphs"][0]
+        (unet_id, unet), = _graph_klass(g, "UnetLoaderGGUF")
+        assert unet["inputs"]["unet_name"] == \
+            "wan2.1-i2v-14b-480p-Q4_0.gguf"     # auto-prefers i2v
+        (_, clip), = _graph_klass(g, "CLIPLoader")
+        assert clip["inputs"]["type"] == "wan"
+        (wan_id, wan), = _graph_klass(g, "WanImageToVideo")
+        assert wan["inputs"]["length"] == 5
+        assert wan["inputs"]["width"] == 64
+        (init_id, init), = _graph_klass(g, "LoadImage")
+        assert wan["inputs"]["start_image"] == [init_id, 0]
+        (smp_id, smp), = _graph_klass(g, "KSampler")
+        assert smp["inputs"]["denoise"] == 1.0    # keyframe lives in
+        assert smp["inputs"]["seed"] == 7          # the Wan latent
+        assert smp["inputs"]["positive"] == [wan_id, 0]
+        assert smp["inputs"]["negative"] == [wan_id, 1]
+        assert smp["inputs"]["latent_image"] == [wan_id, 2]
+        assert _graph_klass(g, "SaveImage")
+
+
+def test_render_video_requires_start_image():
+    routes, _ = _comfy_video_routes()
+    with _running(routes) as stub:
+        be = ServerBackend(stub.url)
+        req = _vid_req()
+        del req["start_image"]
+        try:
+            be.render_video(req)
+        except ValueError as e:
+            assert "start_image" in str(e)
+        else:
+            raise AssertionError("missing keyframe must raise")
+
+
+def test_render_video_a1111_rejected():
+    routes, _ = _a1111_routes()
+    with _running(routes) as stub:
+        be = ServerBackend(stub.url)
+        try:
+            be.render_video(_vid_req())
+        except RuntimeError as e:
+            assert "ComfyUI" in str(e)
+        else:
+            raise AssertionError("a1111 has no I2V - must raise")
+
+
+def test_render_video_unknown_unet_lists_available():
+    routes, _ = _comfy_video_routes()
+    with _running(routes) as stub:
+        be = ServerBackend(stub.url)
+        try:
+            be.render_video(_vid_req(unet="nope.gguf"))
+        except RuntimeError as e:
+            assert "nope.gguf" in str(e)
+            assert "wan2.1-i2v-14b-480p-Q4_0.gguf" in str(e)
+        else:
+            raise AssertionError("unknown unet must raise")
+
+
+def test_render_video_lora_splices():
+    routes, state = _comfy_video_routes()
+    with _running(routes) as stub:
+        be = ServerBackend(stub.url)
+        be.render_video(_vid_req(lora="pixel-art-xl"))
+        g = state["graphs"][0]
+        (lor_id, lor), = _graph_klass(g, "LoraLoader")
+        (smp_id, smp), = _graph_klass(g, "KSampler")
+        assert smp["inputs"]["model"] == [lor_id, 0]
 
 
 def test_a1111_txt2img_payload_and_seeds():
