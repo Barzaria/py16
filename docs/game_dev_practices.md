@@ -279,6 +279,9 @@ remember or fix upstream:
 
 `artserver.ServerBackend` is the primary generation path
 (`PY16_SD_SERVER` / `--server`; ComfyUI or AUTOMATIC1111-family).
+Server start-up, the request contract, ControlNet `anchor="pose"`
+pose-anchoring and the preinstalled model inventory live in
+`docs/art_sd_server.md`.
 Four facts learned the hard way while switching the Kitty Escape
 bake from the deprecated local driver (2026-12-31) — each one
 produced garbage output silently:
