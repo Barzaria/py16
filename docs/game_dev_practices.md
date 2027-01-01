@@ -61,12 +61,35 @@ free; regeneration is not).  Then check the game's flip logic matches
 
 ---
 
-## 2. Walk animations (get them right the first time)
+## 2. Animation pipeline — same character, same markings, different poses
 
-A walk/run cycle must be **the same character in different poses**.
-The failure mode is silent: frame sets come back looking plausible in
-isolation but are actually different creatures, or near-identical
-frames that read as shimmering rather than walking.
+The requirement in one line: **the same character, with the same
+markings, in different animation poses**.  Three independent axes,
+every one of them load-bearing:
+
+1. **Character identity** — species, shape, proportions.
+2. **Marking identity** — spots, stripes, collar, palette placement.
+   Fine-grained texture: the axis people forget.
+3. **Pose freedom** — the frames must actually differ (a walk cycle,
+   not a shimmer).
+
+The failure modes arrive in stages, and each fix can regress the last:
+
+| Stage | What you see | Cause |
+|---|---|---|
+| 1 | **Different cats in the same pose** | independent per-frame generation |
+| 2 | **Same cat, different spots, same pose** | anchored chains, but one knob (img2img denoise) is doing double duty |
+| 3 | **Same cat, same spots, different poses** — the goal | identity and pose driven by separate controls |
+
+Stage 2 is the subtle one and was hit building Kitty Escape: anchor
+chains fix the *character*, but img2img denoise is simultaneously the
+pose-change strength and the "how much of the anchor texture
+survives" strength.  Low denoise (0.45): markings hold, pose barely
+moves — the strip **shimmers**.  High denoise (0.62): pose moves, but
+spots/patterns get re-rolled — **same cat with different spots in the
+same pose** is exactly what a mis-tuned chain looks like when the
+pose language is also vague.  No denoise value satisfies both axes
+alone.
 
 ### 2.1 Identity: anchored chains, never independent frames
 
@@ -88,26 +111,63 @@ frames that read as shimmering rather than walking.
   "hunched, slouched, leaning forward" for people).  SDXL defaults to
   curvy/hunched figures unless told otherwise.
 
-### 2.2 Gait: explicit phases, real denoise
+### 2.2 The designed answer: drive pose and identity separately
 
-- Vague suffixes ("running pose, legs stretched") + low denoise
-  (< ~0.55) produce frames that cling to the anchor pose: the strip
-  **shimmers** instead of walking.
-- Name the phases explicitly — contact / pass / contact-opposite /
-  pass: "left legs forward and right legs back, stride fully
-  extended" → "all legs passing close together under the body, stride
-  collected" → mirrored → collected.  Raise img2img denoise to
-  **~0.62** so the pose actually moves (identity survives: it is
-  still the shared anchor driving the img2img).
+The engine already contains the architecture that resolves the
+stage-2 trade-off — `anchor: "pose"`:
+
+- **ControlNet OpenPose + DWPose drives the POSE** from driving
+  images (one per frame: "frame i is posed by driving[min(i, len-1)]").
+  The pose comes from the driving image, not from denoise strength.
+- **IP-Adapter anchors IDENTITY** to the reference — markings,
+  palette, texture — while the pose moves freely underneath.
+- **Batch-shared palette** across the frame set keeps colors from
+  drifting frame to frame.
+
+This is the frame-by-frame recipe the art-pipeline research settled
+on (char reference + pose driver + shared palette; **not** AnimateDiff).
+
+**Quadruped limit (verified 2026-12-31):** DWPose detects *human*
+bodies — `anchor: "pose"` with a cat driving image fails with "no pose
+detected".  For quadrupeds: bring-your-own-skeleton (the server path
+renders your pre-drawn skeleton through its ControlNet), or generate
+the base character with img2img chains and treat pose range as the
+compromise.  Record which path you took in the generator docstring.
+
+### 2.3 If stuck with img2img chains (the common case)
+
+When only `anchor: "img2img"` is available (quadrupeds, no skeleton):
+
+- **Denoise is a compromise knob, not a pose knob.**  Stay in the
+  middle band (~0.55–0.62); verify BOTH axes after every bake.
+- Put the pose in the language, not the noise: explicit gait phases —
+  contact / pass / contact-opposite / pass: "left legs forward and
+  right legs back, stride fully extended" → "all legs passing close
+  together under the body, stride collected" → mirrored → collected.
+  Vague suffixes ("running pose, legs stretched") leave the model
+  sitting in the anchor pose regardless of denoise.
 - Order matters: alternating extended/collected at the target fps
   reads as a stride; four extended frames read as shaking.
 - 4 frames @ ~8fps reads as a run; 2 frames @ ~6fps as a walk.
+- Accept that marking stability degrades as pose range grows; prefer
+  the *readable stride* over perfect spots at 32px, and note the
+  trade-off in the generator docstring.
 
-### 2.3 Verify before shipping (see §4)
+### 2.4 Verification: check markings, not just species
 
-Never accept a walk cycle from a thumbnail: build the labeled contact
-sheet and confirm (a) same character every frame, (b) phases visibly
-differ, (c) all frames face the same way.
+"Same character" QA must compare the frames on all three axes:
+
+- [ ] Species/shape identical (stage 1 check).
+- [ ] **Markings identical**: spot/stripe pattern, collar, color
+      placement match frame to frame (stage 2 check — the one QA
+      usually skips and the one that silently regresses).
+- [ ] Poses visibly distinct — extended vs collected, not shimmer
+      (stage 3 check).
+- [ ] All frames face the same direction.
+
+A contact sheet at 4× zoom shows all four at once.  If markings drift,
+do not tune denoise blindly — switch to the §2.2 architecture or
+accept and document the compromise.
 
 ---
 
@@ -209,6 +269,8 @@ remember or fix upstream:
 | `anims` | no frame size; `anim()` draws 1×1 slots | size metadata in anim entries |
 | Full-screen art | no blit API; load the sheet + one giant cel (`spr(0,0,0,32,28)`) | a `.p16canvas` loader in the cart API |
 | One-way tiles | game-side collision code | an engine one-way platform primitive with the prev-feet guard |
+| `anchor: "pose"` | DWPose detects human bodies only (quadrupeds: "no pose detected") | quadruped-friendly pose driving; bring-your-own-skeleton on the local driver (today it exists on the server path) |
+| Animation identity | img2img denoise is both the pose-change and the texture-survival strength | a pose/identity split (ControlNet + IP-Adapter) on every backend, not just `anchor: "pose"` |
 | Note DSL | `sfx_from_notes` range stops at MIDI-ish 63 (no e5+) | document the range in the API |
 
 ---
@@ -217,10 +279,15 @@ remember or fix upstream:
 
 **New character animation**
 1. One base prompt + one seed; anchor candidates once; pin chosen seed.
-2. Explicit gait phases; denoise ~0.62; 4 frames run / 2 frames walk.
-3. Shape + posture language and drift negatives in the base prompt.
-4. Contact-sheet QA: identity, phases, facing.  Flip list if needed.
-5. Repack; scripted bot playtest.
+2. Pose and identity on separate controls (`anchor: "pose"` where the
+   body type allows; else img2img chains with explicit gait phases at
+   middle-band denoise and an accepted markings trade-off).
+3. Explicit gait phases; 4 frames run / 2 frames walk.
+4. Shape + posture language and drift negatives in the base prompt.
+5. Contact-sheet QA on ALL THREE axes: same character, **same
+   markings**, visibly different poses, consistent facing.  Flip list
+   if needed.
+6. Repack; scripted bot playtest.
 
 **New tile set**
 1. Seamless-edge-to-edge prompts; no outline language.
