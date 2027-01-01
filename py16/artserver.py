@@ -338,12 +338,14 @@ class ServerBackend:
             elif anchor == "img2img":
                 img = self._img2img(spec, frames_native[0],
                                     hint_path=None,
-                                    denoise=IMG2IMG_DENOISE)
+                                    denoise=float(request.get(
+                                        "denoise", IMG2IMG_DENOISE)))
             else:                       # pose
                 hint_path = driving[min(i, len(driving) - 1)]
                 img = self._img2img(spec, frames_native[0],
                                     hint_path=hint_path,
-                                    denoise=POSE_DENOISE)
+                                    denoise=float(request.get(
+                                        "denoise", POSE_DENOISE)))
             frames_native.append(img)
         return [img.resize((w, h), _NEAREST) for img in frames_native]
 
@@ -353,7 +355,13 @@ class ServerBackend:
         prompt = (str(request.get("prompt", ""))
                   + _MODEL_SUFFIX.get(str(request.get("model", "")), ""))
         if request.get("anchor", "none") != "none" and i > 0:
-            prompt += FRAME_SUFFIX.format(i=i, n=int(request["frames"]))
+            suffix = request.get("frame_suffix") or FRAME_SUFFIX
+            try:
+                text = suffix.format(i=i, n=int(request["frames"]))
+            except (KeyError, IndexError, ValueError):
+                text = suffix
+            text = text.lstrip(", ")
+            prompt += ", " + text
         return prompt
 
     def _txt2img(self, spec):

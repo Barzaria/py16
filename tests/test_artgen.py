@@ -817,3 +817,23 @@ def test_generate_candidates_one_is_plain_generate(engine):
         req, backend=artgen.FakeBackend(), candidates=1)
     assert chosen == 0 and scores is None
     assert frames[0].size == (16, 16)
+
+
+def test_optional_frame_suffix_and_denoise_passthrough(engine, tmp_path):
+    """frame_suffix/denoise ride the request only when set (same pattern
+    as driving); absent keys keep the pinned 10-key shape."""
+    calls = []
+    artgen.SubprocessBackend  # (imported symbol exists)
+    req = artgen._driver_request({
+        "model": "fake", "prompt": "p", "negative": "", "width": 16,
+        "height": 16, "frames": 1, "seed": 0, "steps": 8, "cfg": 1.5,
+        "anchor": "img2img", "frame_suffix": "flames flickering",
+        "denoise": 0.35})
+    assert req["frame_suffix"] == "flames flickering"
+    assert req["denoise"] == 0.35
+    bare = artgen._driver_request({
+        "model": "fake", "prompt": "p", "negative": "", "width": 16,
+        "height": 16, "frames": 1, "seed": 0, "steps": 8, "cfg": 1.5,
+        "anchor": "img2img"})
+    assert "frame_suffix" not in bare and "denoise" not in bare
+    assert len(bare) == 10

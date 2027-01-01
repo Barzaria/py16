@@ -130,7 +130,7 @@ REQUEST_KEYS = (
     "model", "prompt", "negative", "width", "height",
     "frames", "seed", "steps", "cfg", "anchor",
 )
-OPTIONAL_KEYS = ("driving",)   # used by anchor "pose" only; ignored otherwise
+OPTIONAL_KEYS = ("driving", "frame_suffix", "denoise")  # optional extras
 
 SEEDING_HELP = """\
 seeding scheme (reproducibility contract):
@@ -167,8 +167,16 @@ models:
 """
 
 
-def frame_prompt(prompt, i, n):
-    """Deterministic per-frame prompt suffix (img2img and pose anchors)."""
+def frame_prompt(prompt, i, n, suffix=None):
+    """Deterministic per-frame prompt suffix (img2img and pose anchors).
+    ``suffix`` (request key 'frame_suffix') replaces the legacy default;
+    {i}/{n} placeholders are filled per frame."""
+    if suffix:
+        try:
+            s = suffix.format(i=i, n=n)
+        except (KeyError, IndexError, ValueError):
+            s = suffix
+        return f"{prompt}, {s}"
     return f"{prompt}, walking pose, frame {i} of {n}"
 
 
@@ -227,6 +235,19 @@ def validate_request(data):
         raise ValueError("request key 'cfg' must be finite and >= 0")
     req["cfg"] = cfg
 
+    if "frame_suffix" in data:
+        s = data["frame_suffix"]
+        if not isinstance(s, str):
+            raise ValueError("request key 'frame_suffix' must be a string")
+        req["frame_suffix"] = s
+    if "denoise" in data:
+        d = data["denoise"]
+        if isinstance(d, bool) or not isinstance(d, (int, float)):
+            raise ValueError("request key 'denoise' must be a number")
+        if not 0 < float(d) <= 1:
+            raise ValueError("request key 'denoise' must be in (0, 1]")
+        req["denoise"] = float(d)
+
     anchor = data["anchor"]
     if anchor not in ("none", "img2img", "pose"):
         raise ValueError(
@@ -283,6 +304,7 @@ def majority_downscale(img, w, h, max_colors=8):
         src_img = src_img.filter(ImageFilter.MedianFilter(3))
     src = np.asarray(src_img, dtype=np.int32)
     blocks = src.reshape(h, by, w, bx, 3)
+    # (clustering moved below; max_colors=None returns block-merge only)
     out = np.empty((h, w, 3), dtype=np.uint8)
     for j in range(h):
         for i in range(w):
@@ -291,24 +313,23 @@ def majority_downscale(img, w, h, max_colors=8):
             vals, counts = np.unique(keys, return_counts=True)
             win = keys == vals[counts.argmax()]
             out[j, i] = blk[win].mean(axis=0).round().astype(np.uint8)
-    return _merge_colors(Image.fromarray(out, "RGB"), max_colors)
+    merged = Image.fromarray(out, "RGB")
+    if max_colors is None:
+        return merged
+    return _merge_colors(merged, max_colors)
 
 
-def _merge_colors(img, max_colors=8):
-    """Snap to <= max_colors with a deterministic k-means pass (seeds =
-    the most common colors, fixed iterations). Collapses the
-    anti-alias fringe tones block-merge leaves along silhouettes (the
-    'color clustering before palette mapping' step) without the
-    O(k^3) cost of pairwise agglomeration on real photographic output."""
+def _cluster_colors(images, max_colors):
+    """Deterministic k-means over the pooled pixels of a batch (seeds =
+    the most common colors, fixed iterations). One palette for every
+    frame - clustered separately, frames flip edge colors against each
+    other and the animation 'boils'."""
     import numpy as np
-    from PIL import Image
-
-    arr = np.asarray(img.convert("RGB"), dtype=np.int32)
-    flat = arr.reshape(-1, 3)
+    flat = np.concatenate([np.asarray(im.convert("RGB"), dtype=np.int32)
+                           .reshape(-1, 3) for im in images])
     colors, counts = np.unique(flat, axis=0, return_counts=True)
     if len(colors) <= max_colors:
-        return img.convert("RGB")
-    # deterministic init: the most common colors
+        return colors.astype(np.float64)
     order = np.argsort(-counts, kind="stable")[:max_colors]
     centers = colors[order].astype(np.float64)
     for _ in range(10):
@@ -318,9 +339,23 @@ def _merge_colors(img, max_colors=8):
             m = assign == k
             if m.any():
                 centers[k] = flat[m].mean(axis=0)
+    return centers
+
+
+def _map_colors(img, centers):
+    """Snap every pixel of img to its nearest center."""
+    import numpy as np
+    from PIL import Image
+    arr = np.asarray(img.convert("RGB"), dtype=np.int32)
+    flat = arr.reshape(-1, 3)
     d = ((flat[:, None, :] - centers[None, :, :]) ** 2).sum(axis=2)
     out = centers[d.argmin(axis=1)].round().clip(0, 255).astype(np.uint8)
     return Image.fromarray(out.reshape(arr.shape), "RGB")
+
+
+def _merge_colors(img, max_colors=8):
+    """Single-image color snap (palette-clustering step)."""
+    return _map_colors(img, _cluster_colors([img], max_colors))
 
 
 def save_frame(img, outdir, i):
@@ -650,12 +685,14 @@ def generate_sdxl(req, models_dir, outdir):
             "(no conditioned frames; 'driving' unused)")
 
     paths = []
+    outs = []  # (frame_i, block-merged img) for the shared batch palette
     anchor_img = None  # frame 0 at 1024x1024: img2img init / IP-Adapter ref
     for i in range(req["frames"]):
         seed_i = req["seed"] + i  # seeding scheme: frame i uses seed S+i
         generator = torch.Generator(device="cuda").manual_seed(seed_i)
         if req["anchor"] in ("img2img", "pose") and i > 0:
-            prompt_i = frame_prompt(req["prompt"], i, req["frames"])
+            prompt_i = frame_prompt(req["prompt"], i, req["frames"],
+                                   req.get("frame_suffix"))
             if req["anchor"] == "pose":
                 if cnet_pipe is None:  # lazy: stack lands after frame 0
                     cnet_pipe = build_pose_stack(pipe, models_dir)
@@ -679,7 +716,7 @@ def generate_sdxl(req, models_dir, outdir):
                     prompt=prompt_i,
                     negative_prompt=req["negative"],
                     image=anchor_img,
-                    strength=IMG2IMG_STRENGTH,
+                    strength=float(req.get("denoise", IMG2IMG_STRENGTH)),
                     num_inference_steps=req["steps"],
                     guidance_scale=req["cfg"],
                     generator=generator,
@@ -702,8 +739,14 @@ def generate_sdxl(req, models_dir, outdir):
 
         if out.size != (req["width"], req["height"]):
             out = majority_downscale(out, req["width"], req["height"],
-                                    max_colors=max(8, req["width"] // 8))
-        paths.append(save_frame(out, outdir, i))
+                                    max_colors=None)
+        outs.append((i, out))
+    # One palette for the whole batch: clustered independently, frames
+    # flip edge colors against each other (animation line-boil).
+    centers = _cluster_colors([o for _, o in outs],
+                              max(8, req["width"] // 8))
+    for i, o in outs:
+        paths.append(save_frame(_map_colors(o, centers), outdir, i))
     return paths
 
 

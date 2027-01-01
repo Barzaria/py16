@@ -305,6 +305,13 @@ def _cmd_art_sd(argv):
     p.add_argument("--candidates", type=int, default=1, metavar="N",
                    help="generate N sets and keep the best-scoring one "
                         "(single centered subject wins; default 1)")
+    p.add_argument("--frame-suffix", default=None, metavar="TEXT",
+                   help="prompt suffix for frames after the first "
+                        "({i}/{n} placeholders; default 'walking pose, "
+                        "frame {i} of {n}')")
+    p.add_argument("--denoise", type=float, default=None, metavar="X",
+                   help="anchor strength 0..1 (default 0.45 img2img / "
+                        "0.55 pose; lower holds frames closer)")
     p.add_argument("--steps", type=int, default=32,
                    help="sampling steps (default 32)")
     p.add_argument("--cfg", type=float, default=1.5,
@@ -423,6 +430,10 @@ def _cmd_art_sd(argv):
     }
     if a.driving:            # optional key: only when provided (non-empty)
         request["driving"] = list(a.driving)
+    if a.frame_suffix is not None:   # optional: overrides the legacy suffix
+        request["frame_suffix"] = a.frame_suffix
+    if a.denoise is not None:        # optional: overrides anchor defaults
+        request["denoise"] = a.denoise
 
     write_cart = (out_format == "cart") or (a.cart_out is not None)
     anim = a.anim if a.anim else ("walk" if write_cart and a.frames > 1
