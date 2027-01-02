@@ -9,7 +9,10 @@
 ## The architecture
 
 ```
-asset spec (name, prompt, motion, frames, seed)   <- pure data
+manifest (py16.artpipe) = the GAME's pure data (ASSETS/ENDINGS:
+name, prompt, motion, frames, seed) - see games/kitty_art.py.
+THE TOOL IS GENERIC: py16.artpipe makes art for ANY game; the
+manifest says what to draw.
         │
         ▼
 1. KEYFRAME      txt2img + pixel-art LoRA LOADED ('lora' request key)

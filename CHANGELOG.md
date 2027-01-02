@@ -218,3 +218,15 @@ second public release.
   (16-bit character)
 - Code editor displays lowercase letters as uppercase glyphs (original
   case is preserved in storage)
+
+### Added (2027-01-02)
+
+- **`py16.artpipe`** - the generic game-art pipeline, extracted
+  from the Kitty Escape generator.  A game supplies a MANIFEST
+  (`ASSETS`/`ENDINGS`/`NAME`/optional `ASSETS_DIR`) and gets:
+  layered generation (keyframe + Wan I2V + post-chain) with every
+  layer persisted for audit (`--audit N --depth N`, `--replay
+  --from/--layer`), the CLIP semantic judge (`--describe`,
+  `--negate` -> persisted negatives), auto-iteration, QA report +
+  GIF gallery.  `games/kitty_art.py` is the manifest pattern.
+  Probe scripts ship in `py16/scripts/` (CLIP + pose gait).
