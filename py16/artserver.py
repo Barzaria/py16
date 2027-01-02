@@ -548,14 +548,34 @@ class ServerBackend:
         neg = node("CLIPTextEncode", text=spec["negative"],
                    clip=clip_src)
         init = node("LoadImage", image=start_name)
+        # CLIP-VISION conditioning (the canonical Wan I2V graph):
+        # without it the keyframe reaches the model as a bare latent
+        # and the clip holds the pose instead of animating (tail
+        # moves, legs frozen - 2027-01-02).  Optional on the node;
+        # added when the server has a clip-vision model.
+        clip_vision = None
+        try:
+            cv_name = self._pick_comfy_named(
+                "CLIPVisionLoader", "clip_name", None,
+                ("clip_vision", "vision", "h"), "clip-vision model")
+            cv_load = node("CLIPVisionLoader",
+                           **self._fill_inputs(
+                               "CLIPVisionLoader",
+                               {"clip_name": cv_name}))
+            cv_enc = node("CLIPVisionEncode", clip_vision=[cv_load, 0],
+                          image=[init, 0], crop="center")
+            clip_vision = [cv_enc, 0]
+        except RuntimeError:
+            pass                      # server has no vision model
+        wan_inputs = {"positive": [pos, 0], "negative": [neg, 0],
+                      "vae": [vae, 0], "width": spec["width"],
+                      "height": spec["height"],
+                      "length": spec["length"], "batch_size": 1,
+                      "start_image": [init, 0]}
+        if clip_vision is not None:
+            wan_inputs["clip_vision_output"] = clip_vision
         wan = node("WanImageToVideo",
-                   **self._fill_inputs(
-                       "WanImageToVideo",
-                       {"positive": [pos, 0], "negative": [neg, 0],
-                        "vae": [vae, 0], "width": spec["width"],
-                        "height": spec["height"],
-                        "length": spec["length"], "batch_size": 1,
-                        "start_image": [init, 0]}))
+                   **self._fill_inputs("WanImageToVideo", wan_inputs))
         smp = node("KSampler", model=model_src, positive=[wan, 0],
                    negative=[wan, 1], latent_image=[wan, 2],
                    seed=spec["seed"], steps=spec["steps"],

@@ -213,6 +213,7 @@ server's work - never use it for this generator.
 
 import argparse
 import json
+import random
 import os
 import sys
 import time
@@ -282,28 +283,35 @@ GAME_PALETTE = artgen._live_palette()[:16]
 # carry their own 'cute kawaii style' in their base prompts.
 STYLE = ("flat color pixel art, bold simple shapes, game asset, "
          "simple background")
-NEG = ("scattered, fragmented, blurry, duplicate, two subjects, "
-       "multiple objects, sprite sheet, split screen, collage, "
-       "gradient, shading, noise, texture, photorealistic, 3d, "
-       "photograph, text, watermark, border, frame, vignette, "
-       "gray background, pink background, purple background, "
-       "colored background")
+NEG = ("two subjects, duplicate, person, text, watermark, "
+       "photorealistic, photo, 3d, blurry, noise, grid, "
+       "checkerboard, dark background, frame, border")
 
 
 # ---- generation constants (verified from ComfyUI /history) ----
 LORA = {"name": "pixel-art-xl.safetensors",
         "strength_model": 1.0, "strength_clip": 1.0}
 VIDEO_PX = 256       # clip resolution; everything is downscaled later
-VIDEO_STEPS = 20     # video sampler steps (cfg 6.0, see _stg_clip)
+# video sampler steps: 20 produced camera-drift wrecks (the cat
+# half-off-frame over a dark void) - under-stepped I2V guesses.
+# 50 for coherent motion (user: 60 MINIMUM applies to images; the
+# video model needs its own honest budget).
+VIDEO_STEPS = 50
+VIDEO_NEG = ("static, frozen, no movement, still frame, stop motion, "
+             "duplicate, two subjects, extra limbs")
 ATTEMPTS = 3         # auto-iteration budget per asset
+# sampling steps: 40 left faces undercooked ("scary,
+# impressionistic" = not enough passes).  60 MINIMUM (user
+# directive 2027-01-02); sweep with PY16_STEPS.
+IMG_STEPS = int(os.environ.get("PY16_STEPS", "60"))
 
 # Every motion prompt gets this: a clip asked to move 'slightly'
 # then measured for motion is a contradiction (cat_idle asked to sit
 # STILL and failed the idle-motion gate).  Pipeline constant, not
 # per-asset tuning.
-MOTION_STYLE = (", smooth looping animation cycle, consistent camera "
-                "angle and facing direction, rhythmic repeating "
-                "movement with clearly visible limb motion")
+MOTION_STYLE = (", walking in place like a game sprite animation, "
+                "camera completely static, subject fully in frame "
+                "at all times, rhythmic leg movement, side view")
 
 VARIANTS = (         # motion-prompt variants, indexed by attempt
     "",
@@ -450,9 +458,30 @@ def load_negs(name):
         return []
 
 
+# Words that make a booru-trained model draw a picture OF the
+# concept instead of the thing: 'run cycle' -> a sprite-sheet
+# illustration of a run cycle (two identical cats, 2027-01-02;
+# 'sprite' did the same earlier).  The image prompt must describe
+# THE THING, never the artifact around it.
+PROMPT_BANNED = ("cycle", "sprite", "sheet", "sequence",
+                 "storyboard", "frames")
+
+
+def guard_prompt(text):
+    hits = [w for w in PROMPT_BANNED if w in str(text).lower()]
+    if hits:
+        raise ValueError(
+            f"prompt contains sprite-sheet trigger word(s) {hits}: "
+            f"{text!r} - a booru model will draw the CONCEPT (an "
+            f"illustration of a run cycle = two cats), not the "
+            f"thing.  Describe the subject's pose instead.")
+    return text
+
+
 def _request(spec, frames, suffix=None, seed=None, denoise=None,
              prompt=None):
     model = spec.get("model", "sdxl")
+    guard_prompt(prompt if prompt is not None else spec["prompt"])
     neg = NEG + ((", " + spec["neg"]) if spec.get("neg") else "")
     extra_negs = load_negs(spec["name"])
     if extra_negs:
@@ -467,13 +496,18 @@ def _request(spec, frames, suffix=None, seed=None, denoise=None,
     # a Pony-class SDXL model.  The old psd16 split (steps 32 / cfg
     # 1.5) was LCM tuning for the deprecated local ONNX runtime; at
     # cfg 1.5 Pony renders washed-out mush.
+    _seed = seed if seed is not None else spec.get("seed")
+    # -1 = 'random' is the A1111 convention; ComfyUI takes seeds
+    # literally, so translate here (None or -1 -> a fresh roll)
+    if _seed is None or int(_seed) == -1:
+        _seed = random.randrange(2 ** 31)   # fresh roll every run
     req = dict(
         model=model,
         prompt=prompt if prompt is not None else spec["prompt"],
         negative=neg,
         width=gen, height=gen,
-        frames=frames, seed=spec["seed"] if seed is None else seed,
-        steps=40, cfg=6.5,
+        frames=frames, seed=_seed,
+        steps=IMG_STEPS, cfg=6.5,
         lora=LORA,               # style is LOADED, never prompted
         anchor="img2img" if frames > 1 else "none")
     if suffix is not None:
@@ -590,12 +624,17 @@ def pick_candidate(cands, keep_bg, spec=None):
         dq = clear < BORDER_GATE or nsubj != 1
         finished.append(fr)
         metas.append((seed, dq, score))
-    fams = ([0.0] * len(finished) if spec is None
+    fams = ([(0.0, 0.0, 0.0, False)] * len(finished) if spec is None
             else clip_family_scores(finished, spec))
-    for i, ((seed, dq, score), fam) in enumerate(zip(metas, fams)):
-        rows.append(f"#{i} fam={fam:.2f} score={score:.2f}"
-                    + (" DQ" if dq else ""))
-        rank = (-1 if dq else 0, round(fam, 2), score)
+    for i, ((seed, dq, score),
+            (rank_s, fam, pose_m, artifact)) in enumerate(
+                zip(metas, fams)):
+        dq = dq or artifact
+        rows.append(f"#{i} fam={fam:.2f} pose={pose_m:+.2f} "
+                    f"score={score:.2f}"
+                    + (" ARTIFACT" if artifact else "")
+                    + (" DQ" if dq and not artifact else ""))
+        rank = (-2 if artifact else (-1 if dq else 0), rank_s, score)
         if best is None or rank > best[0]:
             best = (rank, seed, finished[i])
     return best[2], best[1], ", ".join(rows)
@@ -661,18 +700,39 @@ def _stg_clip(ctx, frames):
     n = int(spec.get("frames", 2))
     # clip length: 4k+1 frames; idle-tier sets (fps<5) get a longer
     # clip so motion_sample has more range to harvest from
-    length = (9 if spec.get("fps", 1) < 5 else 5) if n <= 2 else 9
+    length = (9 if spec.get("fps", 1) < 5 else 5) if n <= 2 else 25
     return list(ctx["backend"].render_video({
         "prompt": (str(spec["motion"]) + MOTION_STYLE
                    + VARIANTS[ctx["variant"] % 3]),
-        "negative": NEG + ((", " + spec["neg"])
-                           if spec.get("neg") else ""),
+        # VIDEO negatives: Wan ignores image-junk words; what makes
+        # it freeze a pose is missing motion words.  'static' et al
+        # + the clip-vision conditioning = the legs finally cycle.
+        "negative": VIDEO_NEG + ((", " + spec["neg"])
+                                 if spec.get("neg") else ""),
         "width": VIDEO_PX, "height": VIDEO_PX,
         "length": length,
         "seed": int(spec["seed"]) + 1000 * ctx["variant"],
         "steps": VIDEO_STEPS, "cfg": 6.0,
         "start_image": frames[0],
     }))
+
+
+def center_subject(fr):
+    """Translate so the alpha-bbox center sits at the canvas center.
+    Wan walks the subject ACROSS the frame; a sprite cycle must be
+    the subject walking IN PLACE.  Both axes: for game sprites the
+    motion lives in the pose, the game moves the position."""
+    from PIL import ImageChops
+    bbox = fr.split()[-1].getbbox()
+    if not bbox:
+        return fr
+    cx = (bbox[0] + bbox[2]) / 2
+    cy = (bbox[1] + bbox[3]) / 2
+    dx = int(round(fr.size[0] / 2 - cx))
+    dy = int(round(fr.size[1] / 2 - cy))
+    return fr.transform(fr.size, Image.AFFINE,
+                        (1, 0, -dx, 0, 1, -dy),
+                        resample=Image.NEAREST)
 
 
 def _stg_sample(ctx, frames):
@@ -684,7 +744,7 @@ def _stg_sample(ctx, frames):
 
     def mirror(fr):
         # must match the downstream chain ORDER exactly
-        fr = strip_bg_again(fr)
+        fr = center_subject(strip_bg_again(fr))
         fr = reduce_frame(fr, spec["size_out"], mode="box")
         fr = artgen.quantize(fr, palette=GAME_PALETTE)
         return remap_opaque_off_index0(fr, GAME_PALETTE)
@@ -695,6 +755,19 @@ def _stg_sample(ctx, frames):
         print(f"    {spec['name']}: only {len(valid)}/{len(mets)} "
               f"clip frames are sane - sampling all", flush=True)
         valid = list(range(len(mets)))
+    # IDENTITY-GATED motion sampling (lesson 2027-01-02: the
+    # motion-maximizer picked the fast-moving DEGRADED frames of a
+    # long clip - motion-rich != identity-good).  Keep the frames
+    # that still READ AS the subject, then maximize motion among
+    # those.
+    if spec.get("motion") and len(valid) > n:
+        scores = clip_family_scores([mets[i] for i in valid], spec)
+        keep = [i for i, s in zip(valid, scores)
+                if not s[3] and s[1] >= 0.15]
+        if len(keep) >= n:
+            print(f"    {spec['name']}: identity filter kept "
+                  f"{len(keep)}/{len(valid)} clip frames", flush=True)
+            valid = keep
     pick = motion_sample([mets[i] for i in valid], n)
     idx = [valid[i] for i in pick]
     print(f"    {spec['name']}: sampled {idx} of {len(frames)} clip "
@@ -750,7 +823,7 @@ def _stg_stripped(ctx, frames):
     spec = ctx["spec"]
     if spec.get("keep_bg", False):
         return list(frames)
-    out = [strip_bg_again(f) for f in frames]
+    out = [center_subject(strip_bg_again(f)) for f in frames]
     # score BEFORE reducing: score_frame needs a subject-sized image
     # (it misfires on final-size frames)
     if spec.get("model", "sdxl") == "sdxl":
@@ -886,6 +959,9 @@ def run_pipeline(spec, backend, variant=0, audit=False, depth=None,
     final frames.  Audit modes persist every layer + CLIP-describe
     it; --from re-runs layers from a saved point; --only re-runs one
     layer from its saved inputs."""
+    spec = dict(spec)
+    if spec.get("seed") is None or int(spec.get("seed", 0)) == -1:
+        spec["seed"] = random.randrange(2 ** 31)  # one fresh roll
     stages = pipeline_for(spec)
     names = [n for n, _ in stages]
     outdir = os.path.join(ASSETS_DIR, "_audit", spec["name"])
@@ -1479,6 +1555,13 @@ CLIP_FAMILY = {
 # 2027-01-01: 'garbled pixels' swept 0.65 on every valid sprite).
 CLIP_NEG = ["a dog", "a rabbit", "a fox", "a colorful blob",
             "an anime character", "a pattern of random colors"]
+# artifact readings = the image is ABOUT the subject (sprite
+# sheets, duplicates) instead of BEING the subject.  If one of
+# these beats the family, the frame is rejected.
+CLIP_ARTIFACT = ["a sprite sheet of animation poses",
+                 "two cats", "two people", "multiple figures",
+                 "a collage of pictures", "an artist illustration "
+                 "of a game character"]
 CLIP_FAM_FLOOR = 0.35        # family must own >= 35% of the vote
 CLIP_POSE_FLOOR = 0.12       # intended pose must beat this AND
                              # its opposite
@@ -1561,11 +1644,13 @@ def describe_text(frames, extra=()):
 
 
 def clip_family_scores(frames, spec):
-    """Per-frame CLIP probability that the image IS the intended
-    thing (family sum over the family+neg vocabulary).  Used to
-    RANK generation candidates - the semantic judge must pick the
-    keyframe, not just audit it afterwards ('verify we are getting
-    what we ask for before wasting a video run')."""
+    """Per-frame candidate scores for PICKING: family (is it the
+    intended thing?) minus artifact (is it a sprite-sheet/duplicate
+    ABOUT the thing?) plus pose margin (is it in the intended pose
+    for animated sets?).  The semantic judge must pick the keyframe,
+    not just audit it ('verify we are getting what we ask for
+    before wasting a video run').  Returns [(rank_score, fam, pose)]
+    per frame."""
     import subprocess
     import tempfile
     family = spec.get("group", "cat")
@@ -1573,18 +1658,40 @@ def clip_family_scores(frames, spec):
         family = "item"
     family = family if family in CLIP_FAMILY else "item"
     fam = CLIP_FAMILY[family]
+    verb = str(spec.get("name", "")).rsplit("_", 1)[-1]
+    pose = POSE_FAMILY.get(verb)
+    pos, opp = ([], [])
+    if pose and spec.get("motion"):
+        _fam2, pos, opp = _clip_texts(family, pose)
+    texts = fam + CLIP_NEG + CLIP_ARTIFACT + pos + opp
     items = []
     with tempfile.TemporaryDirectory() as td:
         for i, fr in enumerate(frames):
             pth = os.path.join(td, f"{i}.png")
             fr.save(pth)
-            items.append({"image": pth, "texts": fam + CLIP_NEG})
+            items.append({"image": pth, "texts": texts})
         out = subprocess.run([CLIP_PY, CLIP_PROBE],
                              input=json.dumps({"items": items}),
                              capture_output=True, text=True,
                              timeout=120)
         res = json.loads(out.stdout)["results"]
-    return [sum(r["scores"][t] for t in fam) for r in res]
+    out = []
+    for r in res:
+        fam_s = sum(r["scores"][t] for t in fam)
+        art_s = max(r["scores"].get(t, 0.0) for t in CLIP_ARTIFACT)
+        pose_m = 0.0
+        if pos:
+            pose_m = (max(r["scores"][t] for t in pos)
+                      - max(r["scores"][t] for t in opp))
+        # an ARTIFACT frame (sprite sheet / duplicates) is a hard
+        # disqualification, NOT a soft penalty: a sheet full of
+        # stride poses scores pose-high and steals the pick (seen
+        # 2027-01-02).  Identity gate first, pose bonus second.
+        fam_max = max(r["scores"][t] for t in fam)
+        artifact = art_s >= 0.25 and art_s >= fam_max
+        out.append((round(fam_s + pose_m, 4), round(fam_s, 3),
+                    round(pose_m, 3), artifact))
+    return out
 
 
 def clip_describe(name, frames, spec):
@@ -1610,7 +1717,7 @@ def clip_describe(name, frames, spec):
             pth = os.path.join(td, f"{i}.png")
             fr.save(pth)
             items.append({"image": pth,
-                          "texts": fam + CLIP_NEG})
+                          "texts": fam + CLIP_NEG + CLIP_ARTIFACT})
         req = json.dumps({"items": items})
         out = subprocess.run([CLIP_PY, CLIP_PROBE], input=req,
                              capture_output=True, text=True, timeout=120)
@@ -1619,6 +1726,17 @@ def clip_describe(name, frames, spec):
         fams = [sum(r["scores"][t] for t in fam) for r in res]
         desc = "/".join(t.split(" ", 1)[-1] for t in tops)
         for i, (r, fs) in enumerate(zip(res, fams)):
+            art = max(CLIP_ARTIFACT,
+                      key=lambda t: r["scores"].get(t, 0.0))
+            ascore = r["scores"].get(art, 0.0)
+            if (ascore >= 0.25 and ascore >= fs
+                    and art.split(" ", 1)[-1] not in r["top"]):
+                fails.append(
+                    f"{name}[{i}] ARTIFACT: CLIP reads it as "
+                    f"{art!r} ({ascore:.2f}) - the image is ABOUT "
+                    f"the subject (sprite sheet/duplicates), not "
+                    f"one clean subject")
+                continue
             if r["top"] not in fam and fs < CLIP_FAM_FLOOR:
                 fails.append(
                     f"{name}[{i}] NOT {fam[0]}: CLIP reads it as "
@@ -1939,6 +2057,7 @@ def pack_sheet(named_frames):
 # game content.
 # =====================================================================
 MANIFEST = None
+DEFAULT_CHECKPOINT = "ponyDiffusionV6XL_v6StartWithThisOne.safetensors"
 
 
 class _Manifest:
@@ -2003,6 +2122,13 @@ def main(argv=None):
                          "render (describe -> negate -> re-render)")
     a = ap.parse_args(argv)
     MANIFEST = load_manifest(a.manifest)
+    global LORA, DEFAULT_CHECKPOINT
+    if getattr(MANIFEST, "LORA", "unset") != "unset":
+        LORA = MANIFEST.LORA     # e.g. None for SD1.5 bases
+    if getattr(MANIFEST, "CHECKPOINT", None):
+        DEFAULT_CHECKPOINT = MANIFEST.CHECKPOINT
+    if os.environ.get("PY16_LORA") == "0":
+        LORA = None       # SD1.5 bases can't take the SDXL LoRA
     _mfile = os.path.abspath(a.manifest)
     _set_paths(getattr(MANIFEST, "ASSETS_DIR",
                        os.path.join(os.path.dirname(_mfile),
@@ -2034,9 +2160,8 @@ def main(argv=None):
     # pixel-art-capable checkpoint; 'psd16' then only adds the
     # ', pixel art' style suffix (see py16.artserver._MODEL_SUFFIX).
     server_url = os.environ.get("PY16_SD_SERVER", "http://127.0.0.1:8188")
-    checkpoint = os.environ.get(
-        "PY16_SD_CHECKPOINT",
-        "ponyDiffusionV6XL_v6StartWithThisOne.safetensors")
+    checkpoint = os.environ.get("PY16_SD_CHECKPOINT",
+                                DEFAULT_CHECKPOINT)
     if a.describe or a.negate:
         name = a.describe or a.negate
         spec = next((s for s in MANIFEST.ASSETS if s["name"] == name), None)
