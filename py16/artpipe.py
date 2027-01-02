@@ -566,10 +566,12 @@ def render_candidates(req, backend, cand, frame_i=0):
     return out
 
 
-def pick_candidate(cands, keep_bg):
+def pick_candidate(cands, keep_bg, spec=None):
     """GATED rank (process step 3) over [(seed, raw)] -> the winner.
     Dirty-border and multi-subject candidates are disqualified
-    first, then score_frame decides.  Returns (frame, seed, rows)."""
+    first, then - when a spec is given - the CLIP family score
+    decides (the image must READ AS the intended thing), with
+    score_frame as tie-break.  Returns (frame, seed, rows)."""
 
     def finish(raw):
         # the engine's fixed chain on one raw render (artgen.generate
@@ -578,19 +580,24 @@ def pick_candidate(cands, keep_bg):
         img = artgen.grid_snap(img)
         return artgen.quantize(img, palette=GAME_PALETTE)
 
-    best = None          # (score, chosen_seed, frame)
-    rows = []
+    best = None          # (rank, chosen_seed, frame)
+    rows, finished, metas = [], [], []
     for seed, raw in cands:
         clear = border_clearance(raw)
         fr = finish(raw)
         score = artgen.score_frame(fr)
         nsubj = subject_count(fr) if not keep_bg else 1
         dq = clear < BORDER_GATE or nsubj != 1
-        rows.append(f"#{len(rows)} clr={clear:.2f} score={score:.2f} "
-                    f"subj={nsubj}")
-        rank = (-1 if dq else 0, score)
+        finished.append(fr)
+        metas.append((seed, dq, score))
+    fams = ([0.0] * len(finished) if spec is None
+            else clip_family_scores(finished, spec))
+    for i, ((seed, dq, score), fam) in enumerate(zip(metas, fams)):
+        rows.append(f"#{i} fam={fam:.2f} score={score:.2f}"
+                    + (" DQ" if dq else ""))
+        rank = (-1 if dq else 0, round(fam, 2), score)
         if best is None or rank > best[0]:
-            best = (rank, seed, fr)
+            best = (rank, seed, finished[i])
     return best[2], best[1], ", ".join(rows)
 
 
@@ -641,7 +648,8 @@ def _stg_kf_cands(ctx, frames):
 def _stg_kf_pick(ctx, frames):
     """Gated rank -> THE keyframe (identity anchor)."""
     fr, chosen_seed, rows = pick_candidate(ctx["kf_cands"],
-                                           keep_bg=False)
+                                           keep_bg=False,
+                                           spec=ctx["spec"])
     print(f"    keyframe [{rows}] -> seed {chosen_seed}", flush=True)
     return [fr]
 
@@ -725,7 +733,7 @@ def _stg_sd_pick(ctx, frames):
     for g in groups:
         fr, _seed, rows = pick_candidate(
             [(0, f) for f in frames[i:i + g]],
-            keep_bg=spec.get("keep_bg", False))
+            keep_bg=spec.get("keep_bg", False), spec=spec)
         if g > 1:
             print(f"    {spec['name']}[{len(out)}] [{rows}]",
                   flush=True)
@@ -1545,6 +1553,33 @@ def describe_text(frames, extra=()):
             for t in texts}
     top = sorted(mean, key=mean.get, reverse=True)[:DESCRIBE_TOP]
     return [(t, mean[t]) for t in top], res
+
+
+def clip_family_scores(frames, spec):
+    """Per-frame CLIP probability that the image IS the intended
+    thing (family sum over the family+neg vocabulary).  Used to
+    RANK generation candidates - the semantic judge must pick the
+    keyframe, not just audit it afterwards ('verify we are getting
+    what we ask for before wasting a video run')."""
+    import subprocess
+    import tempfile
+    family = spec.get("group", "cat")
+    if family == "prop":
+        family = "item"
+    family = family if family in CLIP_FAMILY else "item"
+    fam = CLIP_FAMILY[family]
+    items = []
+    with tempfile.TemporaryDirectory() as td:
+        for i, fr in enumerate(frames):
+            pth = os.path.join(td, f"{i}.png")
+            fr.save(pth)
+            items.append({"image": pth, "texts": fam + CLIP_NEG})
+        out = subprocess.run([CLIP_PY, CLIP_PROBE],
+                             input=json.dumps({"items": items}),
+                             capture_output=True, text=True,
+                             timeout=120)
+        res = json.loads(out.stdout)["results"]
+    return [sum(r["scores"][t] for t in fam) for r in res]
 
 
 def clip_describe(name, frames, spec):
