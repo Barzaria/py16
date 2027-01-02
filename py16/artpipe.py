@@ -2012,58 +2012,46 @@ SLOT = 8
 
 
 def pack_sheet(named_frames):
-    """Shelf-pack (name, RGBA frame) pairs into one 256x256 RGB sheet.
+    """Shelf-pack (name, RGBA frame) pairs into one square RGB sheet.
     Tall frames first so shelves stay tidy; background = palette 0 =
-    the transparency sentinel.  Returns (sheet_img, slots) where slots
-    maps name -> dict(sid, w, h) with w/h in SLOTS (spr() units)."""
+    the transparency sentinel.  The sheet GROWS (256 -> 512 -> 1024)
+    to fit the cast - bigger sprites overflowed the old fixed 256
+    sheet (human_walk_1 at y=256, 2027-01-02).  Returns
+    (sheet_img, slots) where slots maps name -> dict(sid, w, h)
+    with w/h in SLOTS (spr() units)."""
     pal0 = tuple(artgen._live_palette()[0][:3])
-    sheet = Image.new("RGB", (SHEET, SHEET), pal0)
     order = sorted(named_frames, key=lambda kv: (-kv[1].size[1], kv[0]))
-    x = y = shelf_h = 0
-    slots = {}
-    for name, fr in order:
-        fw, fh = fr.size
-        if fw % SLOT or fh % SLOT:
-            raise ValueError(f"{name}: frame {fr.size} not slot-aligned")
-        if x + fw > SHEET:
-            x = 0
-            y += shelf_h
-            shelf_h = 0
-        if y + fh > SHEET:
-            raise ValueError(f"sheet overflow at {name} (y={y}, h={fh})")
-        sx, sy = x // SLOT, y // SLOT
-        slots[name] = dict(sid=sy * (SHEET // SLOT) + sx,
-                           w=fw // SLOT, h=fh // SLOT)
-        px = fr.load()
-        for yy in range(fh):
-            for xx in range(fw):
-                r, g, b, a = px[xx, yy]
-                sheet.putpixel((x + xx, y + yy),
-                               pal0 if a == 0 else (r, g, b))
-        x += fw
-        shelf_h = max(shelf_h, fh)
-    return sheet, slots
-
-
-# ======================================================================
-# MAIN
-# ======================================================================
-
-
-
-# =====================================================================
-# MANIFEST: the game supplies pure data (assets, prompts, seeds) -
-# see games/kitty_art.py for the pattern.  The tool never hardcodes
-# game content.
-# =====================================================================
-MANIFEST = None
-DEFAULT_CHECKPOINT = "ponyDiffusionV6XL_v6StartWithThisOne.safetensors"
-
-
-class _Manifest:
-    NAME = "game"
-    ASSETS = []
-    ENDINGS = []
+    for sheet_size in (256, 512, 1024):
+        sheet = Image.new("RGB", (sheet_size, sheet_size), pal0)
+        x = y = shelf_h = 0
+        slots = {}
+        ok = True
+        for name, fr in order:
+            fw, fh = fr.size
+            if fw % SLOT or fh % SLOT:
+                raise ValueError(
+                    f"{name}: frame {fr.size} not slot-aligned")
+            if x + fw > sheet_size:
+                x = 0
+                y += shelf_h
+                shelf_h = 0
+            if y + fh > sheet_size:
+                ok = False        # need a bigger sheet
+                break
+            sx, sy = x // SLOT, y // SLOT
+            slots[name] = dict(sid=sy * (sheet_size // SLOT) + sx,
+                               w=fw // SLOT, h=fh // SLOT)
+            px = fr.load()
+            for yy in range(fh):
+                for xx in range(fw):
+                    r, g, b, a = px[xx, yy]
+                    sheet.putpixel((x + xx, y + yy),
+                                   pal0 if a == 0 else (r, g, b))
+            x += fw
+            shelf_h = max(shelf_h, fh)
+        if ok:
+            return sheet, slots
+    raise ValueError("sheet overflow even at 1024 - too much art")
 
 
 def load_manifest(path):
