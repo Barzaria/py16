@@ -961,8 +961,13 @@ def _frame_ok(fr):
     comps.sort(key=len, reverse=True)
     total = fr.size[0] * fr.size[1]
     cover = len(comps[0]) / total
-    # one dominant subject, cover within the judge's bounds
-    return QA_COVER[0] <= cover <= QA_COVER[1]
+    # exactly ONE dominant subject: a doubled subject (max-motion
+    # frames are double-exposures) or detached blobs = not a sprite
+    subjects = sum(1 for c in comps if len(c) >= 0.01 * total)
+    dominant = (len(comps) == 1
+                or len(comps[1]) < 0.2 * len(comps[0]))
+    return (QA_COVER[0] <= cover <= QA_COVER[1]
+            and subjects == 1 and dominant)
 
 
 # ======================================================================
